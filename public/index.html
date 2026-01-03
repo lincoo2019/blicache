@@ -1,0 +1,1068 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>视频缓存服务器测试</title>
+    <script src="https://cdn.dashjs.org/latest/dash.all.min.js"></script>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            min-height: 100vh;
+            padding: 20px;
+        }
+
+        .container {
+            max-width: 1200px;
+            margin: 0 auto;
+        }
+
+        .header {
+            text-align: center;
+            color: white;
+            margin-bottom: 40px;
+        }
+
+        .header h1 {
+            font-size: 2.5em;
+            margin-bottom: 10px;
+            text-shadow: 2px 2px 4px rgba(0,0,0,0.2);
+        }
+
+        .header p {
+            font-size: 1.1em;
+            opacity: 0.9;
+        }
+
+        .card {
+            background: white;
+            border-radius: 12px;
+            padding: 30px;
+            margin-bottom: 20px;
+            box-shadow: 0 10px 30px rgba(0,0,0,0.2);
+        }
+
+        .card h2 {
+            color: #333;
+            margin-bottom: 20px;
+            font-size: 1.5em;
+        }
+
+        .input-group {
+            margin-bottom: 20px;
+        }
+
+        .input-group label {
+            display: block;
+            margin-bottom: 8px;
+            color: #555;
+            font-weight: 500;
+        }
+
+        .input-group input, .input-group select {
+            width: 100%;
+            padding: 12px;
+            border: 2px solid #e0e0e0;
+            border-radius: 8px;
+            font-size: 14px;
+            transition: border-color 0.3s;
+        }
+
+        .input-group input:focus, .input-group select:focus {
+            outline: none;
+            border-color: #667eea;
+        }
+
+        .button-group {
+            display: flex;
+            gap: 10px;
+            flex-wrap: wrap;
+        }
+
+        button {
+            padding: 12px 24px;
+            border: none;
+            border-radius: 8px;
+            font-size: 14px;
+            font-weight: 600;
+            cursor: pointer;
+            transition: all 0.3s;
+            color: white;
+        }
+
+        .btn-primary {
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+        }
+
+        .btn-primary:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 5px 15px rgba(102, 126, 234, 0.4);
+        }
+
+        .btn-success {
+            background: linear-gradient(135deg, #11998e 0%, #38ef7d 100%);
+        }
+
+        .btn-success:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 5px 15px rgba(56, 239, 125, 0.4);
+        }
+
+        .btn-danger {
+            background: linear-gradient(135deg, #eb3349 0%, #f45c43 100%);
+        }
+
+        .btn-danger:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 5px 15px rgba(235, 51, 73, 0.4);
+        }
+
+        .btn-info {
+            background: linear-gradient(135deg, #4facfe 0%, #00f2fe 100%);
+        }
+
+        .btn-info:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 5px 15px rgba(79, 172, 254, 0.4);
+        }
+
+        .video-container {
+            margin-top: 20px;
+            background: #000;
+            border-radius: 8px;
+            overflow: hidden;
+        }
+
+        video {
+            width: 100%;
+            display: block;
+        }
+
+        .status {
+            margin-top: 15px;
+            padding: 12px;
+            border-radius: 8px;
+            font-size: 14px;
+            display: none;
+        }
+
+        .status.success {
+            background: #d4edda;
+            color: #155724;
+            border: 1px solid #c3e6cb;
+        }
+
+        .status.error {
+            background: #f8d7da;
+            color: #721c24;
+            border: 1px solid #f5c6cb;
+        }
+
+        .status.info {
+            background: #d1ecf1;
+            color: #0c5460;
+            border: 1px solid #bee5eb;
+        }
+
+        .cache-info {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+            gap: 15px;
+            margin-top: 20px;
+        }
+
+        .cache-stat {
+            background: #f8f9fa;
+            padding: 15px;
+            border-radius: 8px;
+            text-align: center;
+        }
+
+        .cache-stat h3 {
+            font-size: 2em;
+            color: #667eea;
+            margin-bottom: 5px;
+        }
+
+        .cache-stat p {
+            color: #666;
+            font-size: 0.9em;
+        }
+
+        .example-urls {
+            margin-top: 15px;
+        }
+
+        .example-urls h3 {
+            color: #555;
+            margin-bottom: 10px;
+            font-size: 1em;
+        }
+
+        .example-urls button {
+            margin: 5px;
+            padding: 8px 16px;
+            font-size: 12px;
+        }
+
+        .modal {
+            display: none;
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background: rgba(0, 0, 0, 0.5);
+            z-index: 1000;
+            align-items: center;
+            justify-content: center;
+        }
+
+        .modal.active {
+            display: flex;
+        }
+
+        .modal-content {
+            background: white;
+            border-radius: 12px;
+            padding: 30px;
+            max-width: 400px;
+            width: 90%;
+            text-align: center;
+            box-shadow: 0 10px 30px rgba(0, 0, 0, 0.3);
+        }
+
+        .modal-content h2 {
+            color: #333;
+            margin-bottom: 20px;
+        }
+
+        .qr-code-container {
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            margin: 20px 0;
+            min-height: 256px;
+        }
+
+        .qr-code-container img {
+            max-width: 256px;
+            height: auto;
+        }
+
+        .login-status {
+            margin-top: 15px;
+            padding: 10px;
+            border-radius: 8px;
+            font-size: 14px;
+        }
+
+        .login-status.scanning {
+            background: #fff3cd;
+            color: #856404;
+            border: 1px solid #ffeaa7;
+        }
+
+        .login-status.success {
+            background: #d4edda;
+            color: #155724;
+            border: 1px solid #c3e6cb;
+        }
+
+        .login-status.error {
+            background: #f8d7da;
+            color: #721c24;
+            border: 1px solid #f5c6cb;
+        }
+
+        .modal-close {
+            margin-top: 20px;
+        }
+
+        .video-item {
+            background: #f8f9fa;
+            border-radius: 8px;
+            padding: 15px;
+            cursor: pointer;
+            transition: all 0.3s;
+        }
+
+        .video-item:hover {
+            background: #e9ecef;
+            transform: translateY(-2px);
+        }
+
+        .video-item h4 {
+            color: #333;
+            margin-bottom: 5px;
+            font-size: 14px;
+        }
+
+        .video-item p {
+            color: #666;
+            font-size: 12px;
+        }
+
+        .format-item {
+            background: #f8f9fa;
+            border-radius: 8px;
+            padding: 10px;
+            cursor: pointer;
+            transition: all 0.3s;
+        }
+
+        .format-item:hover {
+            background: #e9ecef;
+        }
+
+        .format-item h4 {
+            color: #333;
+            margin-bottom: 5px;
+            font-size: 13px;
+        }
+
+        .format-item p {
+            color: #666;
+            font-size: 11px;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="header">
+            <h1>🎬 视频缓存服务器 (Python)</h1>
+            <p>实现视频预加载和秒开功能</p>
+        </div>
+
+        <div class="card">
+            <h2>📹 视频播放</h2>
+            <div class="input-group">
+                <label for="videoUrl">视频URL:</label>
+                <input type="text" id="videoUrl" placeholder="输入视频URL，例如: https://media.w3.org/2010/05/sintel/trailer.mp4">
+            </div>
+            <div class="button-group">
+                <button class="btn-primary" onclick="playVideo()">播放视频</button>
+                <button class="btn-success" onclick="preloadVideo()">预加载视频</button>
+                <button class="btn-info" onclick="checkCacheStatus()">查看缓存状态</button>
+                <button class="btn-danger" onclick="clearCache()">清空缓存</button>
+            </div>
+            <div class="example-urls">
+                <h3>示例视频:</h3>
+                <button class="btn-info" onclick="setExampleUrl('https://media.w3.org/2010/05/sintel/trailer.mp4')">示例1</button>
+                <button class="btn-info" onclick="setExampleUrl('https://media.w3.org/2010/05/bunny/trailer.mp4')">示例2</button>
+            </div>
+            <div id="status" class="status"></div>
+            <div class="video-container">
+                <video id="videoPlayer" controls></video>
+            </div>
+        </div>
+
+        <div class="card">
+            <h2>🎥 Bilibili视频播放</h2>
+            <div class="input-group">
+                <label for="bilibiliUrl">Bilibili视频URL:</label>
+                <input type="text" id="bilibiliUrl" placeholder="输入Bilibili视频URL，例如: https://www.bilibili.com/video/BV1xx411c7mD">
+            </div>
+            <div class="input-group">
+                <label for="videoQuality">视频质量:</label>
+                <select id="videoQuality">
+                    <option value="127">超高清 8K (127)</option>
+                    <option value="126">杜比视界 (126)</option>
+                    <option value="125">真彩 HDR (125)</option>
+                    <option value="120">超清 4K (120)</option>
+                    <option value="116">高清 1080P60 (116)</option>
+                    <option value="112">高清 1080P+ (112)</option>
+                    <option value="80" selected>高清 1080P (80)</option>
+                    <option value="74">高清 720P60 (74)</option>
+                    <option value="64">高清 720P (64)</option>
+                    <option value="32">清晰 480P (32)</option>
+                    <option value="16">流畅 360P (16)</option>
+                    <option value="6">极速 240P (6)</option>
+                </select>
+            </div>
+            <div class="button-group">
+                <button class="btn-primary" onclick="playBilibiliVideo()">播放Bilibili视频</button>
+                <button class="btn-success" onclick="preloadBilibiliVideo()">预加载Bilibili视频</button>
+                <button class="btn-info" onclick="openQRLogin()">扫码登录</button>
+                <button class="btn-danger" onclick="bilibiliLogout()">退出登录</button>
+            </div>
+            <div class="example-urls">
+                <h3>Bilibili示例视频:</h3>
+                <button class="btn-info" onclick="setBilibiliUrl('https://www.bilibili.com/video/BV1GJ411x7h7')">示例1</button>
+                <button class="btn-info" onclick="setBilibiliUrl('https://www.bilibili.com/video/BV1xx411c7mD')">示例2</button>
+            </div>
+            <div id="bilibiliStatus" class="status"></div>
+            <div class="video-container">
+                <video id="bilibiliVideoPlayer" controls></video>
+            </div>
+        </div>
+
+        <div class="card">
+            <h2>📺 YouTube视频播放</h2>
+            <div class="input-group">
+                <label for="youtubeVideoId">YouTube视频ID或URL:</label>
+                <input type="text" id="youtubeVideoId" placeholder="输入YouTube视频ID (如: dQw4w9WgXcQ) 或完整URL">
+            </div>
+            <div class="button-group">
+                <button class="btn-primary" onclick="playYouTubeVideo()">播放YouTube视频</button>
+                <button class="btn-success" onclick="preloadYouTubeVideo()">预加载YouTube视频</button>
+                <button class="btn-info" onclick="getYouTubeVideoFormats()">获取视频格式</button>
+                <button class="btn-danger" onclick="youtubeLogout()">退出登录</button>
+            </div>
+            <div class="example-urls">
+                <h3>YouTube示例视频:</h3>
+                <button class="btn-info" onclick="setYouTubeVideoId('dQw4w9WgXcQ')">示例1</button>
+                <button class="btn-info" onclick="setYouTubeVideoId('https://www.youtube.com/watch?v=dQw4w9WgXcQ')">示例2</button>
+            </div>
+            <div id="youtubePlayStatus" class="status"></div>
+            <div id="youtubeFormats" style="display: none; margin-top: 20px;">
+                <h3 style="color: #333; margin-bottom: 10px;">可用格式:</h3>
+                <div id="youtubeFormatsList" style="display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 10px;"></div>
+            </div>
+            <div class="video-container">
+                <video id="youtubeVideoPlayer" controls></video>
+            </div>
+        </div>
+
+        <div class="card">
+            <h2>📚 Coursera课程解析</h2>
+            <div class="input-group">
+                <label for="courseraUrl">Coursera课程URL:</label>
+                <input type="text" id="courseraUrl" placeholder="输入Coursera课程URL，例如: https://www.coursera.org/learn/machine-learning">
+            </div>
+            <div class="input-group">
+                <label for="courseraCookie">Coursera CAUTH Cookie:</label>
+                <input type="text" id="courseraCookie" placeholder="输入Coursera CAUTH Cookie">
+            </div>
+            <div class="button-group">
+                <button class="btn-primary" onclick="setCourseraCookie()">设置CAUTH</button>
+                <button class="btn-info" onclick="checkCourseraCookie()">检查CAUTH状态</button>
+                <button class="btn-success" onclick="parseCourseraCourse()">解析课程</button>
+                <button class="btn-danger" onclick="clearCourseraCookie()">清除CAUTH</button>
+            </div>
+            <div id="courseraStatus" class="status"></div>
+            <div id="courseraCourseInfo" style="display: none;">
+                <h3 id="courseName" style="margin: 20px 0 10px 0; color: #333;"></h3>
+                <div id="courseModules" style="margin-top: 20px;"></div>
+            </div>
+            <div class="video-container" style="margin-top: 20px;">
+                <video id="courseraVideoPlayer" controls></video>
+            </div>
+        </div>
+
+        <div class="card">
+            <h2>📊 缓存统计</h2>
+            <div class="cache-info">
+                <div class="cache-stat">
+                    <h3 id="cacheCount">0</h3>
+                    <p>缓存视频数</p>
+                </div>
+                <div class="cache-stat">
+                    <h3 id="cacheHits">0</h3>
+                    <p>缓存命中次数</p>
+                </div>
+                <div class="cache-stat">
+                    <h3 id="cacheKeys">0</h3>
+                    <p>缓存键数量</p>
+                </div>
+            </div>
+        </div>
+
+        <div id="qrLoginModal" class="modal">
+            <div class="modal-content">
+                <h2>📱 扫码登录 Bilibili</h2>
+                <div class="qr-code-container" id="qrCodeContainer">
+                    <p>正在生成二维码...</p>
+                </div>
+                <div id="loginStatus" class="login-status" style="display: none;"></div>
+                <div class="modal-close">
+                    <button class="btn-danger" onclick="closeQRLogin()">关闭</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        const API_BASE = 'http://localhost:3000';
+
+        function setExampleUrl(url) {
+            document.getElementById('videoUrl').value = url;
+        }
+
+        function showStatus(message, type, elementId = 'status') {
+            const status = document.getElementById(elementId);
+            status.textContent = message;
+            status.className = 'status ' + type;
+            status.style.display = 'block';
+            
+            setTimeout(() => {
+                status.style.display = 'none';
+            }, 5000);
+        }
+
+        function formatDuration(seconds) {
+            const hours = Math.floor(seconds / 3600);
+            const minutes = Math.floor((seconds % 3600) / 60);
+            const secs = Math.floor(seconds % 60);
+            
+            if (hours > 0) {
+                return `${hours}:${minutes.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
+            }
+            return `${minutes}:${secs.toString().padStart(2, '0')}`;
+        }
+
+        async function playVideo() {
+            const url = document.getElementById('videoUrl').value.trim();
+            
+            if (!url) {
+                showStatus('请输入视频URL', 'error');
+                return;
+            }
+
+            const videoPlayer = document.getElementById('videoPlayer');
+            const proxyUrl = `${API_BASE}/proxy?url=${encodeURIComponent(url)}`;
+            
+            showStatus('正在加载视频...', 'info');
+            
+            videoPlayer.src = proxyUrl;
+            videoPlayer.load();
+            
+            videoPlayer.onloadedmetadata = () => {
+                showStatus(`视频加载成功！时长: ${formatDuration(videoPlayer.duration)}`, 'success');
+            };
+            
+            videoPlayer.onerror = () => {
+                showStatus('视频加载失败，请检查URL是否正确', 'error');
+            };
+        }
+
+        async function preloadVideo() {
+            const url = document.getElementById('videoUrl').value.trim();
+            
+            if (!url) {
+                showStatus('请输入视频URL', 'error');
+                return;
+            }
+
+            showStatus('正在预加载视频...', 'info');
+            
+            try {
+                const response = await fetch(`${API_BASE}/preload?url=${encodeURIComponent(url)}`, {
+                    method: 'POST'
+                });
+                
+                const data = await response.json();
+                
+                if (data.success) {
+                    showStatus(`预加载成功！视频已缓存，大小: ${data.size || '未知'}`, 'success');
+                    updateCacheStats();
+                } else {
+                    showStatus(`预加载失败: ${data.error}`, 'error');
+                }
+            } catch (error) {
+                showStatus(`预加载失败: ${error.message}`, 'error');
+            }
+        }
+
+        async function checkCacheStatus() {
+            const url = document.getElementById('videoUrl').value.trim();
+            
+            if (!url) {
+                showStatus('请输入视频URL', 'error');
+                return;
+            }
+
+            try {
+                const response = await fetch(`${API_BASE}/cache/status?url=${encodeURIComponent(url)}`);
+                const data = await response.json();
+                
+                if (data.cached) {
+                    showStatus(`视频已缓存！大小: ${data.size || '未知'}`, 'success');
+                } else {
+                    showStatus('视频未缓存', 'info');
+                }
+            } catch (error) {
+                showStatus(`检查缓存状态失败: ${error.message}`, 'error');
+            }
+        }
+
+        async function clearCache() {
+            try {
+                const response = await fetch(`${API_BASE}/cache/clear`, {
+                    method: 'POST'
+                });
+                
+                const data = await response.json();
+                
+                if (data.success) {
+                    showStatus('缓存已清空', 'success');
+                    updateCacheStats();
+                } else {
+                    showStatus(`清空缓存失败: ${data.error}`, 'error');
+                }
+            } catch (error) {
+                showStatus(`清空缓存失败: ${error.message}`, 'error');
+            }
+        }
+
+        async function updateCacheStats() {
+            try {
+                const response = await fetch(`${API_BASE}/cache/stats`);
+                const data = await response.json();
+                
+                document.getElementById('cacheCount').textContent = data.count || 0;
+                document.getElementById('cacheHits').textContent = data.hits || 0;
+                document.getElementById('cacheKeys').textContent = data.keys || 0;
+            } catch (error) {
+                console.error('更新缓存统计失败:', error);
+            }
+        }
+
+        function setBilibiliUrl(url) {
+            document.getElementById('bilibiliUrl').value = url;
+        }
+
+        async function playBilibiliVideo() {
+            const url = document.getElementById('bilibiliUrl').value.trim();
+            const quality = document.getElementById('videoQuality').value;
+            
+            if (!url) {
+                showStatus('请输入Bilibili视频URL', 'error', 'bilibiliStatus');
+                return;
+            }
+
+            const videoPlayer = document.getElementById('bilibiliVideoPlayer');
+            const proxyUrl = `${API_BASE}/api/bilibili/proxy?url=${encodeURIComponent(url)}&quality=${quality}`;
+            
+            showStatus('正在加载Bilibili视频...', 'info', 'bilibiliStatus');
+            
+            videoPlayer.src = proxyUrl;
+            videoPlayer.load();
+            
+            videoPlayer.onloadedmetadata = () => {
+                showStatus(`Bilibili视频加载成功！时长: ${formatDuration(videoPlayer.duration)}`, 'success', 'bilibiliStatus');
+            };
+            
+            videoPlayer.onerror = () => {
+                showStatus('Bilibili视频加载失败，请检查URL是否正确或是否已登录', 'error', 'bilibiliStatus');
+            };
+        }
+
+        async function preloadBilibiliVideo() {
+            const url = document.getElementById('bilibiliUrl').value.trim();
+            const quality = document.getElementById('videoQuality').value;
+            
+            if (!url) {
+                showStatus('请输入Bilibili视频URL', 'error', 'bilibiliStatus');
+                return;
+            }
+
+            showStatus('正在预加载Bilibili视频...', 'info', 'bilibiliStatus');
+            
+            try {
+                const response = await fetch(`${API_BASE}/api/bilibili/preload?url=${encodeURIComponent(url)}&quality=${quality}`, {
+                    method: 'POST'
+                });
+                
+                const data = await response.json();
+                
+                if (data.success) {
+                    showStatus(`预加载成功！视频已缓存，大小: ${data.size || '未知'}`, 'success', 'bilibiliStatus');
+                    updateCacheStats();
+                } else {
+                    showStatus(`预加载失败: ${data.error}`, 'error', 'bilibiliStatus');
+                }
+            } catch (error) {
+                showStatus(`预加载失败: ${error.message}`, 'error', 'bilibiliStatus');
+            }
+        }
+
+        let qrCheckInterval = null;
+
+        async function openQRLogin() {
+            document.getElementById('qrLoginModal').classList.add('active');
+            document.getElementById('qrCodeContainer').innerHTML = '<p>正在生成二维码...</p>';
+            document.getElementById('loginStatus').style.display = 'none';
+            
+            try {
+                const response = await fetch(`${API_BASE}/api/getQRInfo`);
+                const data = await response.json();
+                
+                if (data.success) {
+                    const qrCodeUrl = data.data.qrcode_url;
+                    const qrcodeKey = data.data.qrcode_key;
+                    
+                    document.getElementById('qrCodeContainer').innerHTML = `<img src="${qrCodeUrl}" alt="Bilibili QR Code">`;
+                    
+                    showLoginStatus('请使用Bilibili App扫描二维码登录', 'scanning');
+                    
+                    qrCheckInterval = setInterval(() => checkQRStatus(qrcodeKey), 2000);
+                } else {
+                    document.getElementById('qrCodeContainer').innerHTML = '<p>生成二维码失败</p>';
+                    showLoginStatus('生成二维码失败: ' + (data.error || '未知错误'), 'error');
+                }
+            } catch (error) {
+                document.getElementById('qrCodeContainer').innerHTML = '<p>生成二维码失败</p>';
+                showLoginStatus('生成二维码失败: ' + error.message, 'error');
+            }
+        }
+
+        async function checkQRStatus(qrcodeKey) {
+            try {
+                const response = await fetch(`${API_BASE}/api/getQRStatus?qrcode_key=${qrcodeKey}`);
+                const data = await response.json();
+                
+                const code = data.data.code;
+                
+                if (code === 86101) {
+                    showLoginStatus('未扫码，请使用Bilibili App扫描二维码', 'scanning');
+                } else if (code === 86090) {
+                    showLoginStatus('已扫码，请在手机上确认登录', 'scanning');
+                } else if (code === 0) {
+                    showLoginStatus('登录成功！', 'success');
+                    clearInterval(qrCheckInterval);
+                    setTimeout(() => {
+                        closeQRLogin();
+                    }, 2000);
+                } else {
+                    showLoginStatus('登录失败: ' + (data.message || '未知错误'), 'error');
+                    clearInterval(qrCheckInterval);
+                }
+            } catch (error) {
+                console.error('检查二维码状态失败:', error);
+            }
+        }
+
+        function showLoginStatus(message, type) {
+            const status = document.getElementById('loginStatus');
+            status.textContent = message;
+            status.className = 'login-status ' + type;
+            status.style.display = 'block';
+        }
+
+        function closeQRLogin() {
+            document.getElementById('qrLoginModal').classList.remove('active');
+            if (qrCheckInterval) {
+                clearInterval(qrCheckInterval);
+                qrCheckInterval = null;
+            }
+        }
+
+        async function bilibiliLogout() {
+            try {
+                const response = await fetch(`${API_BASE}/api/bilibili/logout`, {
+                    method: 'POST'
+                });
+                
+                const data = await response.json();
+                
+                if (data.success) {
+                    showStatus('已退出Bilibili登录', 'success', 'bilibiliStatus');
+                } else {
+                    showStatus(`退出登录失败: ${data.error}`, 'error', 'bilibiliStatus');
+                }
+            } catch (error) {
+                showStatus(`退出登录失败: ${error.message}`, 'error', 'bilibiliStatus');
+            }
+        }
+
+        function setYouTubeVideoId(videoId) {
+            document.getElementById('youtubeVideoId').value = videoId;
+        }
+
+        function extractYouTubeVideoId(input) {
+            const patterns = [
+                /(?:youtube\.com\/watch\?v=|youtu\.be\/|youtube\.com\/embed\/)([^&\n?#]+)/,
+                /^([a-zA-Z0-9_-]{11})$/
+            ];
+            
+            for (const pattern of patterns) {
+                const match = input.match(pattern);
+                if (match) {
+                    return match[1];
+                }
+            }
+            return null;
+        }
+
+        async function playYouTubeVideo() {
+            const input = document.getElementById('youtubeVideoId').value.trim();
+            const videoId = extractYouTubeVideoId(input);
+            
+            if (!videoId) {
+                showStatus('请输入有效的YouTube视频ID或URL', 'error', 'youtubePlayStatus');
+                return;
+            }
+
+            const videoPlayer = document.getElementById('youtubeVideoPlayer');
+            const proxyUrl = `${API_BASE}/api/youtube/proxy?video_id=${videoId}`;
+            
+            showStatus('正在加载YouTube视频...', 'info', 'youtubePlayStatus');
+            
+            videoPlayer.src = proxyUrl;
+            videoPlayer.load();
+            
+            videoPlayer.onloadedmetadata = () => {
+                showStatus(`YouTube视频加载成功！时长: ${formatDuration(videoPlayer.duration)}`, 'success', 'youtubePlayStatus');
+            };
+            
+            videoPlayer.onerror = () => {
+                showStatus('YouTube视频加载失败，请检查视频ID是否正确或是否已登录', 'error', 'youtubePlayStatus');
+            };
+        }
+
+        async function preloadYouTubeVideo() {
+            const input = document.getElementById('youtubeVideoId').value.trim();
+            const videoId = extractYouTubeVideoId(input);
+            
+            if (!videoId) {
+                showStatus('请输入有效的YouTube视频ID或URL', 'error', 'youtubePlayStatus');
+                return;
+            }
+
+            showStatus('正在预加载YouTube视频...', 'info', 'youtubePlayStatus');
+            
+            try {
+                const response = await fetch(`${API_BASE}/api/youtube/preload?video_id=${videoId}`, {
+                    method: 'POST'
+                });
+                
+                const data = await response.json();
+                
+                if (data.success) {
+                    showStatus(`预加载成功！视频已缓存，大小: ${data.size || '未知'}`, 'success', 'youtubePlayStatus');
+                    updateCacheStats();
+                } else {
+                    showStatus(`预加载失败: ${data.error}`, 'error', 'youtubePlayStatus');
+                }
+            } catch (error) {
+                showStatus(`预加载失败: ${error.message}`, 'error', 'youtubePlayStatus');
+            }
+        }
+
+        async function getYouTubeVideoFormats() {
+            const input = document.getElementById('youtubeVideoId').value.trim();
+            const videoId = extractYouTubeVideoId(input);
+            
+            if (!videoId) {
+                showStatus('请输入有效的YouTube视频ID或URL', 'error', 'youtubePlayStatus');
+                return;
+            }
+
+            showStatus('正在获取视频格式...', 'info', 'youtubePlayStatus');
+            
+            try {
+                const response = await fetch(`${API_BASE}/api/youtube/formats?video_id=${videoId}`);
+                const data = await response.json();
+                
+                if (data.success && data.formats) {
+                    const formatsList = document.getElementById('youtubeFormatsList');
+                    formatsList.innerHTML = '';
+                    
+                    data.formats.forEach(format => {
+                        const formatItem = document.createElement('div');
+                        formatItem.className = 'format-item';
+                        formatItem.innerHTML = `
+                            <h4>${format.format_id || format.id || 'Unknown'}</h4>
+                            <p>${format.ext || 'mp4'} - ${format.resolution || 'Unknown'}</p>
+                            <p>${format.format_note || ''}</p>
+                        `;
+                        formatItem.onclick = () => playYouTubeFormat(videoId, format.format_id || format.id);
+                        formatsList.appendChild(formatItem);
+                    });
+                    
+                    document.getElementById('youtubeFormats').style.display = 'block';
+                    showStatus(`获取成功！共 ${data.formats.length} 种格式`, 'success', 'youtubePlayStatus');
+                } else {
+                    showStatus(`获取视频格式失败: ${data.error}`, 'error', 'youtubePlayStatus');
+                }
+            } catch (error) {
+                showStatus(`获取视频格式失败: ${error.message}`, 'error', 'youtubePlayStatus');
+            }
+        }
+
+        async function playYouTubeFormat(videoId, formatId) {
+            const videoPlayer = document.getElementById('youtubeVideoPlayer');
+            const proxyUrl = `${API_BASE}/api/youtube/proxy?video_id=${videoId}&format_id=${formatId}`;
+            
+            showStatus('正在加载YouTube视频...', 'info', 'youtubePlayStatus');
+            
+            videoPlayer.src = proxyUrl;
+            videoPlayer.load();
+            
+            videoPlayer.onloadedmetadata = () => {
+                showStatus(`YouTube视频加载成功！时长: ${formatDuration(videoPlayer.duration)}`, 'success', 'youtubePlayStatus');
+            };
+            
+            videoPlayer.onerror = () => {
+                showStatus('YouTube视频加载失败', 'error', 'youtubePlayStatus');
+            };
+        }
+
+        async function youtubeLogout() {
+            try {
+                const response = await fetch(`${API_BASE}/api/youtube/logout`, {
+                    method: 'POST'
+                });
+                
+                const data = await response.json();
+                
+                if (data.success) {
+                    showStatus('已退出YouTube登录', 'success', 'youtubePlayStatus');
+                } else {
+                    showStatus(`退出登录失败: ${data.error}`, 'error', 'youtubePlayStatus');
+                }
+            } catch (error) {
+                showStatus(`退出登录失败: ${error.message}`, 'error', 'youtubePlayStatus');
+            }
+        }
+
+        async function setCourseraCookie() {
+            const cookie = document.getElementById('courseraCookie').value.trim();
+            
+            if (!cookie) {
+                showStatus('请输入Coursera CAUTH Cookie', 'error', 'courseraStatus');
+                return;
+            }
+
+            try {
+                const response = await fetch(`${API_BASE}/api/coursera/setCookie`, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json'
+                    },
+                    body: JSON.stringify({ cauth: cookie })
+                });
+                
+                const data = await response.json();
+                
+                if (data.success) {
+                    showStatus('CAUTH设置成功', 'success', 'courseraStatus');
+                } else {
+                    showStatus(`设置CAUTH失败: ${data.error}`, 'error', 'courseraStatus');
+                }
+            } catch (error) {
+                showStatus(`设置CAUTH失败: ${error.message}`, 'error', 'courseraStatus');
+            }
+        }
+
+        async function checkCourseraCookie() {
+            try {
+                const response = await fetch(`${API_BASE}/api/coursera/checkCookie`);
+                const data = await response.json();
+                
+                if (data.valid) {
+                    showStatus('CAUTH有效', 'success', 'courseraStatus');
+                } else {
+                    showStatus('CAUTH无效或未设置', 'error', 'courseraStatus');
+                }
+            } catch (error) {
+                showStatus(`检查CAUTH状态失败: ${error.message}`, 'error', 'courseraStatus');
+            }
+        }
+
+        async function parseCourseraCourse() {
+            const url = document.getElementById('courseraUrl').value.trim();
+            
+            if (!url) {
+                showStatus('请输入Coursera课程URL', 'error', 'courseraStatus');
+                return;
+            }
+
+            showStatus('正在解析课程...', 'info', 'courseraStatus');
+            
+            try {
+                const response = await fetch(`${API_BASE}/api/coursera/parse?url=${encodeURIComponent(url)}`);
+                const data = await response.json();
+                
+                if (data.success) {
+                    document.getElementById('courseName').textContent = data.course_name || '未知课程';
+                    
+                    const modulesDiv = document.getElementById('courseModules');
+                    modulesDiv.innerHTML = '';
+                    
+                    if (data.modules && data.modules.length > 0) {
+                        data.modules.forEach((module, index) => {
+                            const moduleDiv = document.createElement('div');
+                            moduleDiv.style.marginBottom = '20px';
+                            moduleDiv.innerHTML = `
+                                <h4 style="color: #333; margin-bottom: 10px;">模块 ${index + 1}: ${module.name || '未知模块'}</h4>
+                                <div id="module-${index}" style="display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 10px;"></div>
+                            `;
+                            modulesDiv.appendChild(moduleDiv);
+                            
+                            const videosDiv = document.getElementById(`module-${index}`);
+                            if (module.videos && module.videos.length > 0) {
+                                module.videos.forEach(video => {
+                                    const videoItem = document.createElement('div');
+                                    videoItem.className = 'video-item';
+                                    videoItem.innerHTML = `
+                                        <h4>${video.title || '未知视频'}</h4>
+                                        <p>时长: ${video.duration || '未知'}</p>
+                                    `;
+                                    videoItem.onclick = () => playCourseraVideo(video.url);
+                                    videosDiv.appendChild(videoItem);
+                                });
+                            }
+                        });
+                    }
+                    
+                    document.getElementById('courseraCourseInfo').style.display = 'block';
+                    showStatus('课程解析成功', 'success', 'courseraStatus');
+                } else {
+                    showStatus(`解析课程失败: ${data.error}`, 'error', 'courseraStatus');
+                }
+            } catch (error) {
+                showStatus(`解析课程失败: ${error.message}`, 'error', 'courseraStatus');
+            }
+        }
+
+        async function playCourseraVideo(url) {
+            const videoPlayer = document.getElementById('courseraVideoPlayer');
+            const proxyUrl = `${API_BASE}/api/coursera/proxy?url=${encodeURIComponent(url)}`;
+            
+            showStatus('正在加载Coursera视频...', 'info', 'courseraStatus');
+            
+            videoPlayer.src = proxyUrl;
+            videoPlayer.load();
+            
+            videoPlayer.onloadedmetadata = () => {
+                showStatus(`Coursera视频加载成功！时长: ${formatDuration(videoPlayer.duration)}`, 'success', 'courseraStatus');
+            };
+            
+            videoPlayer.onerror = () => {
+                showStatus('Coursera视频加载失败，请检查CAUTH是否正确', 'error', 'courseraStatus');
+            };
+        }
+
+        async function clearCourseraCookie() {
+            try {
+                const response = await fetch(`${API_BASE}/api/coursera/clearCookie`, {
+                    method: 'POST'
+                });
+                
+                const data = await response.json();
+                
+                if (data.success) {
+                    showStatus('CAUTH已清除', 'success', 'courseraStatus');
+                } else {
+                    showStatus(`清除CAUTH失败: ${data.error}`, 'error', 'courseraStatus');
+                }
+            } catch (error) {
+                showStatus(`清除CAUTH失败: ${error.message}`, 'error', 'courseraStatus');
+            }
+        }
+
+        window.onload = function() {
+            updateCacheStats();
+        };
+    </script>
+</body>
+</html>
