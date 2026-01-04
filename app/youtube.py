@@ -262,8 +262,63 @@ def get_youtube_video_info(url: str) -> Optional[Dict[str, Any]]:
         return None
     # 注意：不删除 cookie 文件，因为我们使用的是已存在的文件而不是临时文件
 
-def get_youtube_video_url(url: str, quality: str = 'best') -> Optional[Dict[str, Any]]:
-    """获取 YouTube 视频播放 URL"""
+def get_available_qualities(video_info: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """获取可用的视频质量选项"""
+    video_formats = video_info.get('video_formats', [])
+    
+    # 按分辨率分组
+    quality_map = {}
+    for fmt in video_formats:
+        height = fmt.get('height')
+        if not height:
+            continue
+        
+        quality_key = f'{height}p'
+        if quality_key not in quality_map:
+            quality_map[quality_key] = {
+                'quality': quality_key,
+                'height': height,
+                'formats': []
+            }
+        
+        quality_map[quality_key]['formats'].append({
+            'format_id': fmt.get('format_id'),
+            'ext': fmt.get('ext'),
+            'vcodec': fmt.get('vcodec'),
+            'fps': fmt.get('fps'),
+            'filesize': fmt.get('filesize'),
+            'tbr': fmt.get('tbr'),
+            'has_audio': fmt.get('acodec') and fmt.get('acodec') != 'none',
+        })
+    
+    # 排序并返回
+    qualities = sorted(quality_map.values(), key=lambda x: x['height'], reverse=True)
+    return qualities
+
+
+def get_youtube_video_url(
+    url: str, 
+    quality: str = 'best',
+    format_id: str = None,
+    prefer_codec: str = None,
+    prefer_ext: str = None,
+    audio_quality: str = 'best'
+) -> Optional[Dict[str, Any]]:
+    """
+    获取 YouTube 视频播放 URL
+    
+    参数:
+        url: YouTube 视频 URL
+        quality: 视频质量选项
+            - 'best': 最高质量
+            - 'worst': 最低质量  
+            - '1080', '720', '480', '360', '240', '144': 指定分辨率
+            - '1080p', '720p' 等: 带 p 后缀的分辨率
+        format_id: 直接指定 format_id（优先级最高）
+        prefer_codec: 优先选择的视频编码 ('avc1', 'vp9', 'av01')
+        prefer_ext: 优先选择的容器格式 ('mp4', 'webm')
+        audio_quality: 音频质量 ('best', 'worst', 或具体 format_id)
+    """
     video_info = get_youtube_video_info(url)
     if not video_info:
         return None
@@ -274,39 +329,112 @@ def get_youtube_video_url(url: str, quality: str = 'best') -> Optional[Dict[str,
     selected_video = None
     selected_audio = None
     
-    if quality == 'best':
-        # 选择最高分辨率的视频
-        if video_formats:
-            # 优先选择有音频的格式
-            combined = [f for f in video_formats if f.get('acodec') and f.get('acodec') != 'none']
-            if combined:
-                selected_video = combined[0]
-            else:
-                selected_video = video_formats[0]
-    elif quality.isdigit():
-        # 按分辨率选择
-        target_height = int(quality)
+    # 1. 如果指定了 format_id，直接查找
+    if format_id:
         for fmt in video_formats:
-            if fmt.get('height') == target_height:
+            if fmt.get('format_id') == format_id:
                 selected_video = fmt
                 break
-        # 如果没找到精确匹配，选择最接近的
-        if not selected_video and video_formats:
-            video_formats_sorted = sorted(video_formats, key=lambda x: abs((x.get('height') or 0) - target_height))
-            selected_video = video_formats_sorted[0]
-    else:
-        # 按 format_note 选择
-        for fmt in video_formats:
-            if fmt.get('format_note') == quality:
-                selected_video = fmt
-                break
-        if not selected_video and video_formats:
-            selected_video = video_formats[0]
+        if not selected_video:
+            # 也检查是否是音频 format_id
+            for fmt in audio_formats:
+                if fmt.get('format_id') == format_id:
+                    # 返回纯音频
+                    return {
+                        'type': 'audio_only',
+                        'videoUrl': None,
+                        'audioUrl': fmt.get('url'),
+                        'videoInfo': None,
+                        'audioInfo': {
+                            'format_id': fmt.get('format_id'),
+                            'ext': fmt.get('ext'),
+                            'acodec': fmt.get('acodec'),
+                            'abr': fmt.get('abr'),
+                            'asr': fmt.get('asr'),
+                        },
+                        'title': video_info.get('title'),
+                        'duration': video_info.get('duration'),
+                        'thumbnail': video_info.get('thumbnail'),
+                    }
     
-    # 如果选择的视频没有音频，选择最佳音频
+    # 2. 根据 quality 参数筛选
+    if not selected_video:
+        # 处理 quality 参数
+        quality = quality.lower().strip()
+        
+        # 移除 'p' 后缀
+        if quality.endswith('p'):
+            quality = quality[:-1]
+        
+        # 应用编码和格式偏好过滤
+        filtered_formats = video_formats.copy()
+        
+        if prefer_codec:
+            codec_filtered = [f for f in filtered_formats if prefer_codec.lower() in (f.get('vcodec') or '').lower()]
+            if codec_filtered:
+                filtered_formats = codec_filtered
+        
+        if prefer_ext:
+            ext_filtered = [f for f in filtered_formats if f.get('ext') == prefer_ext.lower()]
+            if ext_filtered:
+                filtered_formats = ext_filtered
+        
+        if quality == 'best':
+            # 选择最高分辨率
+            if filtered_formats:
+                # 优先选择有音频的格式
+                combined = [f for f in filtered_formats if f.get('acodec') and f.get('acodec') != 'none']
+                if combined:
+                    selected_video = combined[0]
+                else:
+                    selected_video = filtered_formats[0]
+        
+        elif quality == 'worst':
+            # 选择最低分辨率
+            if filtered_formats:
+                sorted_formats = sorted(filtered_formats, key=lambda x: (x.get('height') or 0, x.get('width') or 0))
+                selected_video = sorted_formats[0]
+        
+        elif quality.isdigit():
+            # 按分辨率选择
+            target_height = int(quality)
+            
+            # 精确匹配
+            exact_matches = [f for f in filtered_formats if f.get('height') == target_height]
+            if exact_matches:
+                selected_video = exact_matches[0]
+            else:
+                # 选择最接近的
+                if filtered_formats:
+                    sorted_by_diff = sorted(filtered_formats, key=lambda x: abs((x.get('height') or 0) - target_height))
+                    selected_video = sorted_by_diff[0]
+        
+        else:
+            # 按 format_note 选择
+            for fmt in filtered_formats:
+                if fmt.get('format_note') == quality:
+                    selected_video = fmt
+                    break
+            if not selected_video and filtered_formats:
+                selected_video = filtered_formats[0]
+    
+    # 3. 选择音频
     if selected_video and (not selected_video.get('acodec') or selected_video.get('acodec') == 'none'):
         if audio_formats:
-            selected_audio = audio_formats[0]
+            if audio_quality == 'best':
+                selected_audio = audio_formats[0]  # 已按比特率排序
+            elif audio_quality == 'worst':
+                selected_audio = audio_formats[-1]
+            elif audio_quality.isdigit() or audio_quality.startswith('1') or audio_quality.startswith('2'):
+                # 按 format_id 选择
+                for fmt in audio_formats:
+                    if fmt.get('format_id') == audio_quality:
+                        selected_audio = fmt
+                        break
+                if not selected_audio:
+                    selected_audio = audio_formats[0]
+            else:
+                selected_audio = audio_formats[0]
     
     if not selected_video:
         print('未找到可用的视频格式')
@@ -325,14 +453,17 @@ def get_youtube_video_url(url: str, quality: str = 'best') -> Optional[Dict[str,
             'acodec': selected_video.get('acodec'),
             'fps': selected_video.get('fps'),
             'tbr': selected_video.get('tbr'),
+            'filesize': selected_video.get('filesize'),
         },
         'audioInfo': {
             'format_id': selected_audio.get('format_id') if selected_audio else None,
             'ext': selected_audio.get('ext') if selected_audio else None,
             'acodec': selected_audio.get('acodec') if selected_audio else None,
             'abr': selected_audio.get('abr') if selected_audio else None,
+            'asr': selected_audio.get('asr') if selected_audio else None,
         } if selected_audio else None,
         'title': video_info.get('title'),
         'duration': video_info.get('duration'),
         'thumbnail': video_info.get('thumbnail'),
+        'available_qualities': get_available_qualities(video_info),
     }

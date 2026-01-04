@@ -133,6 +133,15 @@
             box-shadow: 0 5px 15px rgba(79, 172, 254, 0.4);
         }
 
+        .btn-warning {
+            background: linear-gradient(135deg, #f093fb 0%, #f5576c 100%);
+        }
+
+        .btn-warning:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 5px 15px rgba(245, 87, 108, 0.4);
+        }
+
         .video-container {
             margin-top: 20px;
             background: #000;
@@ -411,6 +420,38 @@
                 <input type="text" id="youtubeVideoId" placeholder="输入YouTube视频ID (如: dQw4w9WgXcQ) 或完整URL">
             </div>
             <div class="input-group">
+                <label for="youtubeQuality">视频质量:</label>
+                <select id="youtubeQuality">
+                    <option value="best">最高质量</option>
+                    <option value="2160">4K (2160p)</option>
+                    <option value="1440">2K (1440p)</option>
+                    <option value="1080" selected>1080p</option>
+                    <option value="720">720p</option>
+                    <option value="480">480p</option>
+                    <option value="360">360p</option>
+                    <option value="240">240p</option>
+                    <option value="144">144p</option>
+                    <option value="worst">最低质量</option>
+                </select>
+            </div>
+            <div class="input-group">
+                <label for="youtubeCodec">视频编码 (可选):</label>
+                <select id="youtubeCodec">
+                    <option value="">自动选择</option>
+                    <option value="avc1">H.264 (avc1) - 兼容性最好</option>
+                    <option value="vp9">VP9 - 更高效</option>
+                    <option value="av01">AV1 - 最新最高效</option>
+                </select>
+            </div>
+            <div class="input-group">
+                <label for="youtubeFormat">容器格式 (可选):</label>
+                <select id="youtubeFormat">
+                    <option value="">自动选择</option>
+                    <option value="mp4">MP4</option>
+                    <option value="webm">WebM</option>
+                </select>
+            </div>
+            <div class="input-group">
                 <label for="youtubeCookie">YouTube Cookie (可选，用于访问受限视频):</label>
                 <input type="text" id="youtubeCookie" placeholder="输入YouTube Cookie (Netscape格式或JSON格式)">
             </div>
@@ -428,8 +469,13 @@
                 <button class="btn-info" onclick="setYouTubeVideoId('https://www.youtube.com/watch?v=dQw4w9WgXcQ')">示例2</button>
             </div>
             <div id="youtubePlayStatus" class="status"></div>
+            <div id="youtubeVideoInfo" style="display: none; margin-top: 15px; padding: 15px; background: #f8f9fa; border-radius: 8px;">
+                <h4 id="youtubeVideoTitle" style="color: #333; margin-bottom: 10px;"></h4>
+                <p id="youtubeVideoDetails" style="color: #666; font-size: 14px;"></p>
+            </div>
             <div id="youtubeFormats" style="display: none; margin-top: 20px;">
-                <h3 style="color: #333; margin-bottom: 10px;">可用格式:</h3>
+                <h3 style="color: #333; margin-bottom: 10px;">可用格式 (点击播放):</h3>
+                <div id="youtubeQualityButtons" style="display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 15px;"></div>
                 <div id="youtubeFormatsList" style="display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 10px;"></div>
             </div>
             <div class="video-container">
@@ -801,6 +847,9 @@
         async function playYouTubeVideo() {
             const input = document.getElementById('youtubeVideoId').value.trim();
             const videoId = extractYouTubeVideoId(input);
+            const quality = document.getElementById('youtubeQuality').value;
+            const codec = document.getElementById('youtubeCodec').value;
+            const format = document.getElementById('youtubeFormat').value;
             
             if (!videoId) {
                 showStatus('请输入有效的YouTube视频ID或URL', 'error', 'youtubePlayStatus');
@@ -808,7 +857,9 @@
             }
 
             const videoPlayer = document.getElementById('youtubeVideoPlayer');
-            const proxyUrl = `${API_BASE}/api/youtube/proxy?video_id=${videoId}`;
+            let proxyUrl = `${API_BASE}/api/youtube/proxy?video_id=${videoId}&quality=${quality}`;
+            if (codec) proxyUrl += `&prefer_codec=${codec}`;
+            if (format) proxyUrl += `&prefer_ext=${format}`;
             
             showStatus('正在加载YouTube视频...', 'info', 'youtubePlayStatus');
             
@@ -827,6 +878,9 @@
         async function preloadYouTubeVideo() {
             const input = document.getElementById('youtubeVideoId').value.trim();
             const videoId = extractYouTubeVideoId(input);
+            const quality = document.getElementById('youtubeQuality').value;
+            const codec = document.getElementById('youtubeCodec').value;
+            const format = document.getElementById('youtubeFormat').value;
             
             if (!videoId) {
                 showStatus('请输入有效的YouTube视频ID或URL', 'error', 'youtubePlayStatus');
@@ -836,14 +890,18 @@
             showStatus('正在预加载YouTube视频...', 'info', 'youtubePlayStatus');
             
             try {
-                const response = await fetch(`${API_BASE}/api/youtube/preload?video_id=${videoId}`, {
+                let url = `${API_BASE}/api/youtube/preload?video_id=${videoId}&quality=${quality}`;
+                if (codec) url += `&prefer_codec=${codec}`;
+                if (format) url += `&prefer_ext=${format}`;
+                
+                const response = await fetch(url, {
                     method: 'POST'
                 });
                 
                 const data = await response.json();
                 
                 if (data.success) {
-                    showStatus(`预加载成功！视频已缓存，大小: ${data.size || '未知'}`, 'success', 'youtubePlayStatus');
+                    showStatus(`预加载成功！视频已缓存`, 'success', 'youtubePlayStatus');
                     updateCacheStats();
                 } else {
                     showStatus(`预加载失败: ${data.error}`, 'error', 'youtubePlayStatus');
@@ -868,30 +926,135 @@
                 const response = await fetch(`${API_BASE}/api/youtube/formats?video_id=${videoId}`);
                 const data = await response.json();
                 
-                if (data.success && data.formats) {
+                if (data.success) {
+                    // 显示视频信息
+                    if (data.title) {
+                        document.getElementById('youtubeVideoTitle').textContent = data.title;
+                        document.getElementById('youtubeVideoDetails').textContent = 
+                            `时长: ${formatDuration(data.duration || 0)}`;
+                        document.getElementById('youtubeVideoInfo').style.display = 'block';
+                    }
+                    
+                    // 显示质量快捷按钮
+                    const qualityButtons = document.getElementById('youtubeQualityButtons');
+                    qualityButtons.innerHTML = '';
+                    
+                    if (data.qualities && data.qualities.length > 0) {
+                        data.qualities.forEach(quality => {
+                            const btn = document.createElement('button');
+                            btn.className = 'btn-info';
+                            btn.style.padding = '8px 16px';
+                            btn.style.fontSize = '13px';
+                            btn.textContent = quality;
+                            btn.onclick = () => playYouTubeWithQuality(videoId, quality.replace('p', ''));
+                            qualityButtons.appendChild(btn);
+                        });
+                    }
+                    
+                    // 显示详细格式列表
                     const formatsList = document.getElementById('youtubeFormatsList');
                     formatsList.innerHTML = '';
                     
-                    data.formats.forEach(format => {
-                        const formatItem = document.createElement('div');
-                        formatItem.className = 'format-item';
-                        formatItem.innerHTML = `
-                            <h4>${format.format_id || format.id || 'Unknown'}</h4>
-                            <p>${format.ext || 'mp4'} - ${format.resolution || 'Unknown'}</p>
-                            <p>${format.format_note || ''}</p>
-                        `;
-                        formatItem.onclick = () => playYouTubeFormat(videoId, format.format_id || format.id);
-                        formatsList.appendChild(formatItem);
-                    });
+                    // 显示视频格式
+                    if (data.video_formats && data.video_formats.length > 0) {
+                        const videoHeader = document.createElement('div');
+                        videoHeader.style.gridColumn = '1 / -1';
+                        videoHeader.innerHTML = '<h4 style="color: #667eea; margin: 10px 0;">📹 视频格式</h4>';
+                        formatsList.appendChild(videoHeader);
+                        
+                        data.video_formats.slice(0, 15).forEach(format => {
+                            const formatItem = document.createElement('div');
+                            formatItem.className = 'format-item';
+                            const hasAudio = format.acodec && format.acodec !== 'none';
+                            const codecName = getCodecName(format.vcodec);
+                            const fileSize = format.filesize ? formatFileSize(format.filesize) : '未知';
+                            
+                            formatItem.innerHTML = `
+                                <h4>${format.height || '?'}p ${format.ext} ${hasAudio ? '🔊' : '🔇'}</h4>
+                                <p>编码: ${codecName}</p>
+                                <p>大小: ${fileSize} | ${format.fps || '?'}fps</p>
+                                <p style="font-size: 10px; color: #999;">ID: ${format.format_id}</p>
+                            `;
+                            formatItem.onclick = () => playYouTubeFormat(videoId, format.format_id);
+                            formatsList.appendChild(formatItem);
+                        });
+                    }
+                    
+                    // 显示音频格式
+                    if (data.audio_formats && data.audio_formats.length > 0) {
+                        const audioHeader = document.createElement('div');
+                        audioHeader.style.gridColumn = '1 / -1';
+                        audioHeader.innerHTML = '<h4 style="color: #11998e; margin: 10px 0;">🎵 音频格式</h4>';
+                        formatsList.appendChild(audioHeader);
+                        
+                        data.audio_formats.forEach(format => {
+                            const formatItem = document.createElement('div');
+                            formatItem.className = 'format-item';
+                            const fileSize = format.filesize ? formatFileSize(format.filesize) : '未知';
+                            
+                            formatItem.innerHTML = `
+                                <h4>${format.ext} ${format.abr || '?'}kbps</h4>
+                                <p>编码: ${format.acodec}</p>
+                                <p>大小: ${fileSize}</p>
+                                <p style="font-size: 10px; color: #999;">ID: ${format.format_id}</p>
+                            `;
+                            formatItem.onclick = () => playYouTubeFormat(videoId, format.format_id);
+                            formatsList.appendChild(formatItem);
+                        });
+                    }
                     
                     document.getElementById('youtubeFormats').style.display = 'block';
-                    showStatus(`获取成功！共 ${data.formats.length} 种格式`, 'success', 'youtubePlayStatus');
+                    const totalFormats = (data.video_formats?.length || 0) + (data.audio_formats?.length || 0);
+                    showStatus(`获取成功！共 ${totalFormats} 种格式`, 'success', 'youtubePlayStatus');
                 } else {
                     showStatus(`获取视频格式失败: ${data.error}`, 'error', 'youtubePlayStatus');
                 }
             } catch (error) {
                 showStatus(`获取视频格式失败: ${error.message}`, 'error', 'youtubePlayStatus');
             }
+        }
+        
+        function getCodecName(codec) {
+            if (!codec) return '未知';
+            if (codec.startsWith('avc1')) return 'H.264';
+            if (codec.startsWith('vp9') || codec === 'vp9') return 'VP9';
+            if (codec.startsWith('av01')) return 'AV1';
+            return codec;
+        }
+        
+        function formatFileSize(bytes) {
+            if (!bytes) return '未知';
+            const units = ['B', 'KB', 'MB', 'GB'];
+            let size = bytes;
+            let unitIndex = 0;
+            while (size >= 1024 && unitIndex < units.length - 1) {
+                size /= 1024;
+                unitIndex++;
+            }
+            return `${size.toFixed(1)} ${units[unitIndex]}`;
+        }
+        
+        async function playYouTubeWithQuality(videoId, quality) {
+            const codec = document.getElementById('youtubeCodec').value;
+            const format = document.getElementById('youtubeFormat').value;
+            
+            const videoPlayer = document.getElementById('youtubeVideoPlayer');
+            let proxyUrl = `${API_BASE}/api/youtube/proxy?video_id=${videoId}&quality=${quality}`;
+            if (codec) proxyUrl += `&prefer_codec=${codec}`;
+            if (format) proxyUrl += `&prefer_ext=${format}`;
+            
+            showStatus(`正在加载 ${quality}p 视频...`, 'info', 'youtubePlayStatus');
+            
+            videoPlayer.src = proxyUrl;
+            videoPlayer.load();
+            
+            videoPlayer.onloadedmetadata = () => {
+                showStatus(`YouTube视频加载成功！${quality}p - 时长: ${formatDuration(videoPlayer.duration)}`, 'success', 'youtubePlayStatus');
+            };
+            
+            videoPlayer.onerror = () => {
+                showStatus('YouTube视频加载失败', 'error', 'youtubePlayStatus');
+            };
         }
 
         async function playYouTubeFormat(videoId, formatId) {

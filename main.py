@@ -380,12 +380,23 @@ def youtube_info():
 def youtube_video():
     url = request.args.get('url')
     quality = request.args.get('quality', 'best')
+    format_id = request.args.get('format_id')
+    prefer_codec = request.args.get('prefer_codec')  # avc1, vp9, av01
+    prefer_ext = request.args.get('prefer_ext')  # mp4, webm
+    audio_quality = request.args.get('audio_quality', 'best')
     
     if not url:
         return jsonify({'error': '缺少URL参数'}), 400
     
     try:
-        video_url_data = get_youtube_video_url(url, quality)
+        video_url_data = get_youtube_video_url(
+            url, 
+            quality=quality,
+            format_id=format_id,
+            prefer_codec=prefer_codec,
+            prefer_ext=prefer_ext,
+            audio_quality=audio_quality
+        )
         if not video_url_data:
             return jsonify({'error': '无法获取YouTube视频URL'}), 400
         
@@ -425,6 +436,10 @@ def youtube_proxy():
 def api_youtube_proxy():
     video_id = request.args.get('video_id')
     format_id = request.args.get('format_id')
+    quality = request.args.get('quality', 'best')
+    prefer_codec = request.args.get('prefer_codec')
+    prefer_ext = request.args.get('prefer_ext')
+    audio_quality = request.args.get('audio_quality', 'best')
     
     if not video_id:
         return jsonify({'error': '缺少video_id参数'}), 400
@@ -432,10 +447,14 @@ def api_youtube_proxy():
     url = f'https://www.youtube.com/watch?v={video_id}'
     
     try:
-        if format_id:
-            video_url_data = get_youtube_video_url(url, format_id)
-        else:
-            video_url_data = get_youtube_video_url(url)
+        video_url_data = get_youtube_video_url(
+            url,
+            quality=quality,
+            format_id=format_id,
+            prefer_codec=prefer_codec,
+            prefer_ext=prefer_ext,
+            audio_quality=audio_quality
+        )
         
         if not video_url_data:
             return jsonify({'error': '无法获取YouTube视频URL'}), 400
@@ -518,11 +537,41 @@ def api_youtube_formats():
         if not video_info:
             return jsonify({'success': False, 'error': '无法获取YouTube视频信息'})
         
-        formats = video_info.get('formats', [])
+        video_formats = video_info.get('video_formats', [])
+        audio_formats = video_info.get('audio_formats', [])
+        
+        # 按分辨率分组视频格式
+        quality_groups = {}
+        for fmt in video_formats:
+            height = fmt.get('height')
+            if not height:
+                continue
+            quality_key = f'{height}p'
+            if quality_key not in quality_groups:
+                quality_groups[quality_key] = []
+            quality_groups[quality_key].append({
+                'format_id': fmt.get('format_id'),
+                'ext': fmt.get('ext'),
+                'vcodec': fmt.get('vcodec'),
+                'acodec': fmt.get('acodec'),
+                'fps': fmt.get('fps'),
+                'filesize': fmt.get('filesize'),
+                'tbr': fmt.get('tbr'),
+                'has_audio': fmt.get('acodec') and fmt.get('acodec') != 'none',
+            })
+        
+        # 排序质量组
+        sorted_qualities = sorted(quality_groups.keys(), key=lambda x: int(x[:-1]), reverse=True)
         
         return jsonify({
             'success': True,
-            'formats': formats[:20]
+            'title': video_info.get('title'),
+            'duration': video_info.get('duration'),
+            'thumbnail': video_info.get('thumbnail'),
+            'qualities': sorted_qualities,
+            'quality_groups': {q: quality_groups[q] for q in sorted_qualities},
+            'video_formats': video_formats,
+            'audio_formats': audio_formats,
         })
     except Exception as e:
         print(f'获取视频格式失败: {str(e)}')
