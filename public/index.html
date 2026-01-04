@@ -1199,6 +1199,9 @@
                 if (data.success) {
                     document.getElementById('courseName').textContent = data.course_name || '未知课程';
                     
+                    // 保存 course_id 供后续使用
+                    window.currentCourseId = data.course_id;
+                    
                     const modulesDiv = document.getElementById('courseModules');
                     modulesDiv.innerHTML = '';
                     
@@ -1217,11 +1220,13 @@
                                 module.videos.forEach(video => {
                                     const videoItem = document.createElement('div');
                                     videoItem.className = 'video-item';
+                                    const typeIcon = video.type === 'lecture' ? '🎬' : (video.type === 'supplement' ? '📄' : '📝');
+                                    const lockedIcon = video.isLocked ? '🔒' : '';
                                     videoItem.innerHTML = `
-                                        <h4>${video.title || '未知视频'}</h4>
-                                        <p>时长: ${video.duration || '未知'}</p>
+                                        <h4>${typeIcon} ${video.title || '未知视频'} ${lockedIcon}</h4>
+                                        <p>类型: ${video.type || '未知'}</p>
                                     `;
-                                    videoItem.onclick = () => playCourseraVideo(video.url);
+                                    videoItem.onclick = () => playCourseraVideo(video.url, video.type);
                                     videosDiv.appendChild(videoItem);
                                 });
                             }
@@ -1238,22 +1243,53 @@
             }
         }
 
-        async function playCourseraVideo(url) {
-            const videoPlayer = document.getElementById('courseraVideoPlayer');
-            const proxyUrl = `${API_BASE}/api/coursera/proxy?url=${encodeURIComponent(url)}`;
+        async function playCourseraVideo(itemId, itemType) {
+            const courseId = window.currentCourseId;
             
-            showStatus('正在加载Coursera视频...', 'info', 'courseraStatus');
+            if (!courseId) {
+                showStatus('请先解析课程', 'error', 'courseraStatus');
+                return;
+            }
             
-            videoPlayer.src = proxyUrl;
-            videoPlayer.load();
+            if (itemType !== 'lecture') {
+                showStatus(`该项目类型为 ${itemType}，不是视频`, 'info', 'courseraStatus');
+                return;
+            }
             
-            videoPlayer.onloadedmetadata = () => {
-                showStatus(`Coursera视频加载成功！时长: ${formatDuration(videoPlayer.duration)}`, 'success', 'courseraStatus');
-            };
+            showStatus('正在获取视频URL...', 'info', 'courseraStatus');
             
-            videoPlayer.onerror = () => {
-                showStatus('Coursera视频加载失败，请检查CAUTH是否正确', 'error', 'courseraStatus');
-            };
+            try {
+                // 先获取真实的视频 URL
+                const response = await fetch(`${API_BASE}/api/coursera/video?courseId=${courseId}&itemId=${itemId}`);
+                const data = await response.json();
+                
+                if (!data.success || !data.data || !data.data.videos || data.data.videos.length === 0) {
+                    showStatus(`获取视频URL失败: ${data.error || '无可用视频'}`, 'error', 'courseraStatus');
+                    return;
+                }
+                
+                // 选择最高分辨率的视频
+                const videoUrl = data.data.videos[0].url;
+                const resolution = data.data.videos[0].resolution;
+                
+                const videoPlayer = document.getElementById('courseraVideoPlayer');
+                const proxyUrl = `${API_BASE}/api/coursera/proxy?url=${encodeURIComponent(videoUrl)}`;
+                
+                showStatus(`正在加载 ${resolution} 视频...`, 'info', 'courseraStatus');
+                
+                videoPlayer.src = proxyUrl;
+                videoPlayer.load();
+                
+                videoPlayer.onloadedmetadata = () => {
+                    showStatus(`Coursera视频加载成功！分辨率: ${resolution}, 时长: ${formatDuration(videoPlayer.duration)}`, 'success', 'courseraStatus');
+                };
+                
+                videoPlayer.onerror = () => {
+                    showStatus('Coursera视频加载失败，请检查CAUTH是否正确', 'error', 'courseraStatus');
+                };
+            } catch (error) {
+                showStatus(`获取视频失败: ${error.message}`, 'error', 'courseraStatus');
+            }
         }
 
         async function clearCourseraCookie() {

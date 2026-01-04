@@ -782,13 +782,74 @@ def api_coursera_parse():
         if not video_info:
             return jsonify({'error': '无法获取Coursera视频信息'}), 400
         
+        # 转换数据格式以匹配前端期望
+        modules_for_frontend = []
+        for module in video_info.get('modules', []):
+            # 收集模块中所有课程的视频项目
+            videos = []
+            for lesson in module.get('lessons', []):
+                for item in lesson.get('items', []):
+                    videos.append({
+                        'title': item.get('name', ''),
+                        'type': item.get('type', 'unknown'),
+                        'url': item.get('id'),  # 用于后续获取视频
+                        'isLocked': item.get('isLocked', False),
+                    })
+            
+            modules_for_frontend.append({
+                'name': module.get('name', ''),
+                'videos': videos
+            })
+        
         return jsonify({
             'success': True,
-            'data': video_info
+            'course_name': video_info.get('courseName', ''),
+            'course_id': video_info.get('courseId', ''),
+            'modules': modules_for_frontend
         })
     except Exception as e:
         print(f'解析Coursera视频失败: {str(e)}')
+        import traceback
+        traceback.print_exc()
         return jsonify({'error': f'解析Coursera视频失败: {str(e)}'}), 500
+
+def format_duration(seconds):
+    """格式化时长"""
+    if not seconds:
+        return '未知'
+    minutes = int(seconds) // 60
+    secs = int(seconds) % 60
+    if minutes > 0:
+        return f'{minutes}分{secs}秒'
+    return f'{secs}秒'
+
+@app.route('/api/coursera/video', methods=['GET'])
+def api_coursera_video():
+    """获取 Coursera 视频的真实播放 URL"""
+    course_id = request.args.get('courseId')
+    item_id = request.args.get('itemId')
+    
+    if not course_id or not item_id:
+        return jsonify({'error': '缺少courseId或itemId参数'}), 400
+    
+    try:
+        cauth = cache.get('coursera_cauth')
+        if not cauth:
+            return jsonify({'error': '未设置Coursera CAUTH，请先登录'}), 401
+        
+        video_data = get_coursera_video_url(course_id, item_id)
+        if not video_data:
+            return jsonify({'error': '无法获取Coursera视频URL'}), 400
+        
+        return jsonify({
+            'success': True,
+            'data': video_data
+        })
+    except Exception as e:
+        print(f'获取Coursera视频失败: {str(e)}')
+        import traceback
+        traceback.print_exc()
+        return jsonify({'error': f'获取视频失败: {str(e)}'}), 500
 
 @app.route('/api/coursera/proxy', methods=['GET'])
 def api_coursera_proxy():
