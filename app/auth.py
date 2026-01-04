@@ -266,7 +266,7 @@ def register_coursera_routes(app):
         return jsonify({'success': True, 'message': 'Coursera CAUTH已清除'})
 
 def register_youtube_routes(app):
-    @app.route('/youtube/setCookie', methods=['POST'])
+    @app.route('/api/youtube/setCookie', methods=['POST'])
     def set_youtube_cookie():
         data = request.get_json()
         cookie = data.get('cookie')
@@ -282,7 +282,7 @@ def register_youtube_routes(app):
             print(f'设置YouTube Cookie失败: {str(e)}')
             return jsonify({'error': f'设置YouTube Cookie失败: {str(e)}'}), 500
     
-    @app.route('/youtube/checkCookie', methods=['GET'])
+    @app.route('/api/youtube/checkCookie', methods=['GET'])
     def check_youtube_cookie():
         cookie = cache.get('youtube_cookie')
         return jsonify({
@@ -291,7 +291,7 @@ def register_youtube_routes(app):
             'timestamp': int(os.path.getmtime(config.YOUTUBE_COOKIE_FILE)) if cookie and os.path.exists(config.YOUTUBE_COOKIE_FILE) else None
         })
     
-    @app.route('/youtube/logout', methods=['POST'])
+    @app.route('/api/youtube/logout', methods=['POST'])
     def youtube_logout():
         cache.delete('youtube_cookie')
         clear_youtube_cookie()

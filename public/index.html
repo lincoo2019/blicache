@@ -410,10 +410,16 @@
                 <label for="youtubeVideoId">YouTube视频ID或URL:</label>
                 <input type="text" id="youtubeVideoId" placeholder="输入YouTube视频ID (如: dQw4w9WgXcQ) 或完整URL">
             </div>
+            <div class="input-group">
+                <label for="youtubeCookie">YouTube Cookie (可选，用于访问受限视频):</label>
+                <input type="text" id="youtubeCookie" placeholder="输入YouTube Cookie (Netscape格式或JSON格式)">
+            </div>
             <div class="button-group">
                 <button class="btn-primary" onclick="playYouTubeVideo()">播放YouTube视频</button>
                 <button class="btn-success" onclick="preloadYouTubeVideo()">预加载YouTube视频</button>
                 <button class="btn-info" onclick="getYouTubeVideoFormats()">获取视频格式</button>
+                <button class="btn-warning" onclick="setYouTubeCookie()">设置Cookie</button>
+                <button class="btn-info" onclick="checkYouTubeCookie()">检查Cookie状态</button>
                 <button class="btn-danger" onclick="youtubeLogout()">退出登录</button>
             </div>
             <div class="example-urls">
@@ -904,6 +910,51 @@
             videoPlayer.onerror = () => {
                 showStatus('YouTube视频加载失败', 'error', 'youtubePlayStatus');
             };
+        }
+
+        async function setYouTubeCookie() {
+            const cookie = document.getElementById('youtubeCookie').value.trim();
+            
+            if (!cookie) {
+                showStatus('请输入YouTube Cookie', 'error', 'youtubePlayStatus');
+                return;
+            }
+
+            try {
+                const response = await fetch(`${API_BASE}/api/youtube/setCookie`, {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json'
+                    },
+                    body: JSON.stringify({ cookie: cookie })
+                });
+                
+                const data = await response.json();
+                
+                if (data.success) {
+                    showStatus('YouTube Cookie设置成功', 'success', 'youtubePlayStatus');
+                } else {
+                    showStatus(`设置Cookie失败: ${data.error}`, 'error', 'youtubePlayStatus');
+                }
+            } catch (error) {
+                showStatus(`设置Cookie失败: ${error.message}`, 'error', 'youtubePlayStatus');
+            }
+        }
+
+        async function checkYouTubeCookie() {
+            try {
+                const response = await fetch(`${API_BASE}/api/youtube/checkCookie`);
+                
+                const data = await response.json();
+                
+                if (data.hasCookie) {
+                    showStatus('YouTube Cookie已设置', 'success', 'youtubePlayStatus');
+                } else {
+                    showStatus('YouTube Cookie未设置', 'info', 'youtubePlayStatus');
+                }
+            } catch (error) {
+                showStatus(`检查Cookie状态失败: ${error.message}`, 'error', 'youtubePlayStatus');
+            }
         }
 
         async function youtubeLogout() {

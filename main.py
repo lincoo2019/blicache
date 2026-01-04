@@ -421,6 +421,113 @@ def youtube_proxy():
         print(f'代理失败: {str(e)}')
         return jsonify({'error': f'YouTube代理失败: {str(e)}'}), 500
 
+@app.route('/api/youtube/proxy', methods=['GET'])
+def api_youtube_proxy():
+    video_id = request.args.get('video_id')
+    format_id = request.args.get('format_id')
+    
+    if not video_id:
+        return jsonify({'error': '缺少video_id参数'}), 400
+    
+    url = f'https://www.youtube.com/watch?v={video_id}'
+    
+    try:
+        if format_id:
+            video_url_data = get_youtube_video_url(url, format_id)
+        else:
+            video_url_data = get_youtube_video_url(url)
+        
+        if not video_url_data:
+            return jsonify({'error': '无法获取YouTube视频URL'}), 400
+        
+        video_url = video_url_data.get('videoUrl')
+        audio_url = video_url_data.get('audioUrl')
+        
+        if video_url:
+            cache_key = f'youtube_{safe_base64(video_url)}'
+            
+            if cache.has(cache_key):
+                print(f'使用缓存: {video_url}')
+                return stream_cached_video(cache_key, video_url)
+            
+            print(f'开始代理: {video_url}')
+            headers = {'Referer': 'https://www.youtube.com', 'Origin': 'https://www.youtube.com'}
+            cookie = cache.get('youtube_cookie')
+            if cookie:
+                headers['Cookie'] = cookie
+            return proxy_and_cache_video(video_url, cache_key, headers)
+        else:
+            return jsonify({'error': '无法获取视频URL'}), 400
+    except Exception as e:
+        print(f'代理失败: {str(e)}')
+        return jsonify({'error': f'YouTube代理失败: {str(e)}'}), 500
+
+@app.route('/api/youtube/preload', methods=['POST'])
+def api_youtube_preload():
+    video_id = request.args.get('video_id')
+    
+    if not video_id:
+        return jsonify({'error': '缺少video_id参数'}), 400
+    
+    url = f'https://www.youtube.com/watch?v={video_id}'
+    
+    try:
+        video_url_data = get_youtube_video_url(url)
+        if not video_url_data:
+            return jsonify({'success': False, 'error': '无法获取YouTube视频URL'})
+        
+        video_url = video_url_data.get('videoUrl')
+        audio_url = video_url_data.get('audioUrl')
+        
+        if video_url:
+            cache_key = f'youtube_{safe_base64(video_url)}'
+            
+            if cache.has(cache_key):
+                return jsonify({'success': True, 'message': '视频已缓存', 'cached': True})
+            
+            print(f'开始预加载: {video_url}')
+            headers = {'Referer': 'https://www.youtube.com', 'Origin': 'https://www.youtube.com'}
+            cookie = cache.get('youtube_cookie')
+            if cookie:
+                headers['Cookie'] = cookie
+            
+            preload_video(video_url, cache_key, headers)
+            
+            if audio_url:
+                audio_cache_key = f'youtube_{safe_base64(audio_url)}'
+                preload_video(audio_url, audio_cache_key, headers)
+            
+            return jsonify({'success': True, 'message': '预加载成功'})
+        else:
+            return jsonify({'success': False, 'error': '无法获取视频URL'})
+    except Exception as e:
+        print(f'预加载失败: {str(e)}')
+        return jsonify({'success': False, 'error': f'预加载失败: {str(e)}'})
+
+@app.route('/api/youtube/formats', methods=['GET'])
+def api_youtube_formats():
+    video_id = request.args.get('video_id')
+    
+    if not video_id:
+        return jsonify({'error': '缺少video_id参数'}), 400
+    
+    url = f'https://www.youtube.com/watch?v={video_id}'
+    
+    try:
+        video_info = get_youtube_video_info(url)
+        if not video_info:
+            return jsonify({'success': False, 'error': '无法获取YouTube视频信息'})
+        
+        formats = video_info.get('formats', [])
+        
+        return jsonify({
+            'success': True,
+            'formats': formats[:20]
+        })
+    except Exception as e:
+        print(f'获取视频格式失败: {str(e)}')
+        return jsonify({'success': False, 'error': f'获取视频格式失败: {str(e)}'})
+
 @app.route('/api/cache/status', methods=['GET'])
 def cache_status():
     keys = cache.keys()
@@ -430,12 +537,243 @@ def cache_status():
         'stats': stats
     })
 
+@app.route('/api/cache/stats', methods=['GET'])
+def cache_stats():
+    keys = cache.keys()
+    stats = cache.get_stats()
+    return jsonify({
+        'count': len(keys),
+        'hits': stats.get('hits', 0),
+        'keys': len(keys)
+    })
+
+@app.route('/cache/status', methods=['GET'])
+def cache_status_check():
+    url = request.args.get('url')
+    
+    if not url:
+        return jsonify({'error': '缺少URL参数'}), 400
+    
+    try:
+        cache_key = f'video_{safe_base64(url)}'
+        cached = cache.has(cache_key)
+        
+        return jsonify({
+            'cached': cached,
+            'size': '未知'
+        })
+    except Exception as e:
+        print(f'检查缓存状态失败: {str(e)}')
+        return jsonify({'error': f'检查缓存状态失败: {str(e)}'}), 500
+
+@app.route('/cache/clear', methods=['POST'])
+def clear_cache_endpoint():
+    cache.clear()
+    FileCache.clear()
+    return jsonify({'success': True, 'message': '缓存已清空'})
+
+@app.route('/cache/stats', methods=['GET'])
+def cache_stats_endpoint():
+    keys = cache.keys()
+    stats = cache.get_stats()
+    return jsonify({
+        'count': len(keys),
+        'hits': stats.get('hits', 0),
+        'keys': len(keys)
+    })
+
 @app.route('/api/cache/<key>', methods=['DELETE'])
 def delete_cache(key):
     cache_key = f'video_{key}'
     deleted = cache.delete(cache_key)
     FileCache.delete(cache_key)
     return jsonify({'success': deleted})
+
+@app.route('/api/bilibili/proxy', methods=['GET'])
+def api_bilibili_proxy():
+    url = request.args.get('url')
+    quality = request.args.get('quality', '127')
+    
+    if not url:
+        return jsonify({'error': '缺少URL参数'}), 400
+    
+    try:
+        cookie = cache.get('bilibili_cookie')
+        video_url_data = get_bilibili_video_url(url, cookie, quality)
+        if not video_url_data:
+            return jsonify({'error': '无法获取Bilibili视频URL'}), 400
+        
+        if video_url_data.get('type') == 'dash':
+            return jsonify({
+                'error': 'DASH格式视频需要使用 /api/bilibili/info 端点获取视频和音频URL',
+                'type': 'dash',
+                'videoUrl': video_url_data.get('videoUrl'),
+                'audioUrl': video_url_data.get('audioUrl')
+            }), 400
+        
+        cache_key = f'bilibili_{safe_base64(url)}_{quality}'
+        
+        if cache.has(cache_key):
+            print(f'缓存命中: {url}')
+            return stream_cached_video(cache_key, video_url_data['videoUrl'])
+        
+        print(f'开始代理Bilibili视频: {url}')
+        headers = {'Referer': 'https://www.bilibili.com', 'Origin': 'https://www.bilibili.com'}
+        if cookie:
+            headers['Cookie'] = cookie
+        return proxy_and_cache_video(video_url_data['videoUrl'], cache_key, headers)
+    except Exception as e:
+        print(f'Bilibili代理失败: {str(e)}')
+        return jsonify({'error': f'Bilibili视频代理失败: {str(e)}'}), 500
+
+@app.route('/api/bilibili/preload', methods=['POST'])
+def api_bilibili_preload():
+    data = request.get_json()
+    url = data.get('url')
+    quality = data.get('quality', '127')
+    
+    if not url:
+        return jsonify({'error': '缺少URL参数'}), 400
+    
+    try:
+        cache_key = f'bilibili_{safe_base64(url)}_{quality}'
+        
+        if cache.has(cache_key):
+            return jsonify({'success': True, 'message': 'Bilibili视频已缓存', 'cached': True})
+        
+        print(f'开始预加载Bilibili视频: {url}')
+        cookie = cache.get('bilibili_cookie')
+        video_data = get_bilibili_video_url(url, cookie, quality)
+        
+        if not video_data:
+            return jsonify({'success': False, 'error': '无法获取Bilibili视频URL'})
+        
+        if video_data.get('type') == 'dash':
+            video_cache_key = f'bilibili_video_{safe_base64(video_data["videoUrl"])}'
+            audio_cache_key = f'bilibili_audio_{safe_base64(video_data["audioUrl"])}'
+            
+            if video_data.get('videoUrl') and not cache.has(video_cache_key):
+                print('预加载DASH视频流')
+                headers = {'Referer': 'https://www.bilibili.com', 'Origin': 'https://www.bilibili.com'}
+                if cookie:
+                    headers['Cookie'] = cookie
+                preload_video(video_data['videoUrl'], video_cache_key, headers)
+            
+            if video_data.get('audioUrl') and not cache.has(audio_cache_key):
+                print('预加载DASH音频流')
+                headers = {'Referer': 'https://www.bilibili.com', 'Origin': 'https://www.bilibili.com'}
+                if cookie:
+                    headers['Cookie'] = cookie
+                preload_video(video_data['audioUrl'], audio_cache_key, headers)
+            
+            cache.set(cache_key, {
+                'type': 'dash',
+                'videoCacheKey': video_cache_key,
+                'audioCacheKey': audio_cache_key
+            })
+        else:
+            headers = {'Referer': 'https://www.bilibili.com', 'Origin': 'https://www.bilibili.com'}
+            if cookie:
+                headers['Cookie'] = cookie
+            preload_video(video_data['videoUrl'], cache_key, headers)
+        
+        return jsonify({'success': True, 'message': 'Bilibili视频预加载完成'})
+    except Exception as e:
+        print(f'Bilibili预加载失败: {str(e)}')
+        return jsonify({'success': False, 'error': f'Bilibili预加载失败: {str(e)}'})
+
+@app.route('/api/bilibili/logout', methods=['POST'])
+def api_bilibili_logout():
+    try:
+        cache.delete('bilibili_cookie')
+        cache.delete('bilibili_sessdata')
+        cache.delete('bilibili_qr_key')
+        cache.delete('bilibili_qr_expire')
+        return jsonify({'success': True, 'message': 'Bilibili登出成功'})
+    except Exception as e:
+        print(f'Bilibili登出失败: {str(e)}')
+        return jsonify({'success': False, 'error': f'Bilibili登出失败: {str(e)}'})
+
+@app.route('/api/coursera/setCookie', methods=['POST'])
+def api_coursera_set_cookie():
+    data = request.get_json()
+    cauth = data.get('cauth')
+    
+    if not cauth:
+        return jsonify({'error': '缺少CAUTH参数'}), 400
+    
+    try:
+        cache.set('coursera_cauth', cauth)
+        return jsonify({'success': True, 'message': 'Coursera CAUTH已设置'})
+    except Exception as e:
+        print(f'设置Coursera CAUTH失败: {str(e)}')
+        return jsonify({'error': f'设置Coursera CAUTH失败: {str(e)}'}), 500
+
+@app.route('/api/coursera/checkCookie', methods=['GET'])
+def api_coursera_check_cookie():
+    cauth = cache.get('coursera_cauth')
+    return jsonify({
+        'success': True,
+        'hasCookie': bool(cauth)
+    })
+
+@app.route('/api/coursera/parse', methods=['GET'])
+def api_coursera_parse():
+    url = request.args.get('url')
+    
+    if not url:
+        return jsonify({'error': '缺少URL参数'}), 400
+    
+    try:
+        cauth = cache.get('coursera_cauth')
+        if not cauth:
+            return jsonify({'error': '未设置Coursera CAUTH，请先登录'}), 401
+        
+        video_info = get_coursera_video_info(url)
+        if not video_info:
+            return jsonify({'error': '无法获取Coursera视频信息'}), 400
+        
+        return jsonify({
+            'success': True,
+            'data': video_info
+        })
+    except Exception as e:
+        print(f'解析Coursera视频失败: {str(e)}')
+        return jsonify({'error': f'解析Coursera视频失败: {str(e)}'}), 500
+
+@app.route('/api/coursera/proxy', methods=['GET'])
+def api_coursera_proxy():
+    url = request.args.get('url')
+    
+    if not url:
+        return jsonify({'error': '缺少URL参数'}), 400
+    
+    try:
+        cauth = cache.get('coursera_cauth')
+        if not cauth:
+            return jsonify({'error': '未设置Coursera CAUTH，请先登录'}), 401
+        
+        cache_key = f'coursera_{safe_base64(url)}'
+        
+        if cache.has(cache_key):
+            print(f'使用缓存: {url}')
+            return stream_cached_video(cache_key, url)
+        
+        print(f'开始代理: {url}')
+        headers = {'Cookie': f'CAUTH={cauth}'}
+        return proxy_and_cache_video(url, cache_key, headers)
+    except Exception as e:
+        print(f'代理失败: {str(e)}')
+        return jsonify({'error': f'Coursera代理失败: {str(e)}'}), 500
+
+@app.route('/api/coursera/clearCookie', methods=['POST'])
+def api_coursera_clear_cookie():
+    try:
+        cache.delete('coursera_cauth')
+        return jsonify({'success': True, 'message': 'Coursera CAUTH已清除'})
+    except Exception as e:
+        print(f'清除Coursera CAUTH失败: {str(e)}')
+        return jsonify({'success': False, 'error': f'清除Coursera CAUTH失败: {str(e)}'})
 
 @app.route('/api/cache', methods=['DELETE'])
 def clear_cache():
