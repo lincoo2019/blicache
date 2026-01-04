@@ -748,17 +748,18 @@
                 const data = await response.json();
                 
                 if (data.success) {
-                    const qrCodeUrl = data.data.qrcode_url;
-                    const qrcodeKey = data.data.qrcode_key;
+                    // 后端返回 image (base64) 和 key
+                    const qrCodeImage = data.data.image;
+                    const qrcodeKey = data.data.key;
                     
-                    document.getElementById('qrCodeContainer').innerHTML = `<img src="${qrCodeUrl}" alt="Bilibili QR Code">`;
+                    document.getElementById('qrCodeContainer').innerHTML = `<img src="${qrCodeImage}" alt="Bilibili QR Code">`;
                     
                     showLoginStatus('请使用Bilibili App扫描二维码登录', 'scanning');
                     
                     qrCheckInterval = setInterval(() => checkQRStatus(qrcodeKey), 2000);
                 } else {
                     document.getElementById('qrCodeContainer').innerHTML = '<p>生成二维码失败</p>';
-                    showLoginStatus('生成二维码失败: ' + (data.error || '未知错误'), 'error');
+                    showLoginStatus('生成二维码失败: ' + (data.message || '未知错误'), 'error');
                 }
             } catch (error) {
                 document.getElementById('qrCodeContainer').innerHTML = '<p>生成二维码失败</p>';
@@ -768,24 +769,30 @@
 
         async function checkQRStatus(qrcodeKey) {
             try {
-                const response = await fetch(`${API_BASE}/api/getQRStatus?qrcode_key=${qrcodeKey}`);
+                const response = await fetch(`${API_BASE}/api/getQRStatus?key=${qrcodeKey}`);
                 const data = await response.json();
                 
-                const code = data.data.code;
-                
-                if (code === 86101) {
-                    showLoginStatus('未扫码，请使用Bilibili App扫描二维码', 'scanning');
-                } else if (code === 86090) {
-                    showLoginStatus('已扫码，请在手机上确认登录', 'scanning');
-                } else if (code === 0) {
+                if (data.success) {
                     showLoginStatus('登录成功！', 'success');
                     clearInterval(qrCheckInterval);
                     setTimeout(() => {
                         closeQRLogin();
                     }, 2000);
                 } else {
-                    showLoginStatus('登录失败: ' + (data.message || '未知错误'), 'error');
-                    clearInterval(qrCheckInterval);
+                    // 根据状态码判断状态
+                    const code = data.code;
+                    const message = data.message || '';
+                    
+                    if (code === 86101) {
+                        showLoginStatus('未扫码，请使用Bilibili App扫描二维码', 'scanning');
+                    } else if (code === 86090) {
+                        showLoginStatus('已扫码，请在手机上确认登录', 'scanning');
+                    } else if (code === 86038) {
+                        showLoginStatus('二维码已过期，请重新获取', 'error');
+                        clearInterval(qrCheckInterval);
+                    } else {
+                        showLoginStatus(message || '等待扫码...', 'scanning');
+                    }
                 }
             } catch (error) {
                 console.error('检查二维码状态失败:', error);

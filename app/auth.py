@@ -1,5 +1,6 @@
 import os
 import json
+import re
 from flask import request, jsonify
 import qrcode
 from io import BytesIO
@@ -148,12 +149,32 @@ def register_bilibili_routes(app):
     @app.route('/api/getQRInfo', methods=['GET'])
     def get_qr_info():
         try:
-            response = requests.get('https://passport.bilibili.com/x/passport-login/web/qrcode/generate')
+            headers = {
+                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+                'Referer': 'https://www.bilibili.com',
+                'Accept': 'application/json, text/plain, */*',
+                'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+                'Origin': 'https://www.bilibili.com'
+            }
             
-            if response.json().get('code') != 0:
-                return jsonify({'success': False, 'message': response.json().get('message')}), 400
+            response = requests.get('https://passport.bilibili.com/x/passport-login/web/qrcode/generate', headers=headers)
             
-            qr_data = response.json().get('data', {})
+            if response.status_code != 200:
+                print(f'获取二维码失败: HTTP {response.status_code}')
+                print(f'响应内容: {response.text[:500]}')
+                return jsonify({'success': False, 'message': f'获取二维码失败: HTTP {response.status_code}'}), 500
+            
+            try:
+                data = response.json()
+            except Exception as e:
+                print(f'解析JSON失败: {str(e)}')
+                print(f'响应内容: {response.text[:500]}')
+                return jsonify({'success': False, 'message': f'解析响应失败: {str(e)}'}), 500
+            
+            if data.get('code') != 0:
+                return jsonify({'success': False, 'message': data.get('message')}), 400
+            
+            qr_data = data.get('data', {})
             qr = qrcode.QRCode(version=1, box_size=10, border=5)
             qr.add_data(qr_data['url'])
             qr.make(fit=True)
@@ -183,18 +204,39 @@ def register_bilibili_routes(app):
             return jsonify({'success': False, 'message': 'key 不能为空'}), 400
         
         try:
-            response = requests.get('https://passport.bilibili.com/x/passport-login/web/qrcode/poll', params={'qrcode_key': key})
+            headers = {
+                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+                'Referer': 'https://www.bilibili.com',
+                'Accept': 'application/json, text/plain, */*',
+                'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+                'Origin': 'https://www.bilibili.com'
+            }
             
-            if response.json().get('code') != 0:
-                return jsonify({'success': False, 'message': response.json().get('message')}), 400
+            response = requests.get('https://passport.bilibili.com/x/passport-login/web/qrcode/poll', 
+                                  params={'qrcode_key': key}, 
+                                  headers=headers)
             
-            status_data = response.json().get('data', {})
+            if response.status_code != 200:
+                print(f'获取二维码状态失败: HTTP {response.status_code}')
+                print(f'响应内容: {response.text[:500]}')
+                return jsonify({'success': False, 'message': f'获取二维码状态失败: HTTP {response.status_code}'}), 500
+            
+            try:
+                data = response.json()
+            except Exception as e:
+                print(f'解析JSON失败: {str(e)}')
+                print(f'响应内容: {response.text[:500]}')
+                return jsonify({'success': False, 'message': f'解析响应失败: {str(e)}'}), 500
+            
+            if data.get('code') != 0:
+                return jsonify({'success': False, 'message': data.get('message')}), 400
+            
+            status_data = data.get('data', {})
             
             if status_data.get('code') == 0:
                 cookies = response.headers.get('set-cookie', '')
                 sessdata = None
                 
-                import re
                 match = re.search(r'SESSDATA=([^;]+)', cookies)
                 if match:
                     sessdata = match.group(1)
@@ -212,6 +254,7 @@ def register_bilibili_routes(app):
             
             return jsonify({
                 'success': False,
+                'code': status_data.get('code'),
                 'message': status_messages.get(status_data.get('code'), status_data.get('message'))
             })
         except Exception as e:
