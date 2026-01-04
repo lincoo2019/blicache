@@ -783,6 +783,9 @@ def api_coursera_set_cookie():
     
     try:
         cache.set('coursera_cauth', cauth)
+        # 保存到文件
+        from app.auth import save_coursera_cookie
+        save_coursera_cookie(cauth)
         return jsonify({'success': True, 'message': 'Coursera CAUTH已设置'})
     except Exception as e:
         print(f'设置Coursera CAUTH失败: {str(e)}')
