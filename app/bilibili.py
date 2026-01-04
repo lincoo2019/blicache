@@ -4,113 +4,193 @@ from typing import Optional, Dict, Any
 import config
 from app.cache_manager import cache
 
-def extract_bilibili_video_id(url: str, cookie: Optional[str] = None) -> Optional[Dict[str, str]]:
-    patterns = [
-        r'bilibili\.com/video/([a-zA-Z0-9_-]+)',
-        r'b23\.tv/([a-zA-Z0-9_-]+)'
-    ]
+def extract_bilibili_video_id(url: str, cookie: Optional[str] = None, retry_count: int = 3) -> Optional[Dict[str, str]]:
+    print(f'开始提取Bilibili视频ID: URL={url}, hasCookie={bool(cookie)}')
     
-    for pattern in patterns:
-        match = re.search(pattern, url)
-        if match:
-            bvid = match.group(1)
-            break
-    else:
-        return None
-    
-    headers = {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-        'Referer': 'https://www.bilibili.com'
-    }
-    
-    if cookie:
-        headers['Cookie'] = cookie
-    
-    try:
-        response = requests.get(f'https://api.bilibili.com/x/web-interface/view?bvid={bvid}', headers=headers)
-        response.raise_for_status()
-        data = response.json()
-        
-        if data.get('code') == 0:
-            video_data = data.get('data', {})
-            aid = video_data.get('aid')
-            cid = video_data.get('cid')
+    for attempt in range(retry_count):
+        try:
+            bvid = None
+            aid = None
             
-            if aid and cid:
-                return {'aid': str(aid), 'cid': str(cid), 'bvid': bvid}
-    except requests.RequestException:
-        pass
+            bvid_match = re.search(r'BV([0-9a-zA-Z]+)', url)
+            if bvid_match:
+                bvid = bvid_match.group(0)
+            
+            avid_match = re.search(r'av(\d+)', url, re.IGNORECASE)
+            if avid_match:
+                aid = avid_match.group(1)
+            
+            if not bvid and not aid:
+                print(f'无法从URL提取BV号或AV号: {url}')
+                return None
+            
+            param = f'bvid={bvid}' if bvid else f'aid={aid}'
+            api_url = f'https://api.bilibili.com/x/web-interface/view?{param}'
+            
+            print(f'尝试 {attempt + 1}/{retry_count}: 请求API: {api_url}')
+            
+            headers = {
+                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+                'Referer': 'https://www.bilibili.com',
+                'Accept': 'application/json, text/plain, */*',
+                'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+                'Accept-Encoding': 'gzip, deflate, br'
+            }
+            
+            if cookie:
+                headers['Cookie'] = cookie
+            
+            response = requests.get(api_url, headers=headers, timeout=10)
+            print(f'API响应状态码: {response.status_code}')
+            
+            response.raise_for_status()
+            data = response.json()
+            
+            print(f'API响应数据: code={data.get("code")}, message={data.get("message")}')
+            
+            if data.get('code') == 0:
+                video_data = data.get('data', {})
+                aid = video_data.get('aid')
+                cid = video_data.get('cid')
+                
+                if aid and cid:
+                    print(f'成功提取视频ID: aid={aid}, cid={cid}, bvid={video_data.get("bvid")}')
+                    return {'aid': str(aid), 'cid': str(cid), 'bvid': video_data.get('bvid')}
+                else:
+                    print(f'API返回数据缺少aid或cid: aid={aid}, cid={cid}')
+            else:
+                print(f'API返回错误: code={data.get("code")}, message={data.get("message")}')
+                
+        except requests.exceptions.Timeout as e:
+            print(f'请求超时 (尝试 {attempt + 1}/{retry_count}): {str(e)}')
+            if attempt < retry_count - 1:
+                continue
+        except requests.exceptions.HTTPError as e:
+            print(f'HTTP错误 (尝试 {attempt + 1}/{retry_count}): {str(e)}')
+            if attempt < retry_count - 1:
+                continue
+        except requests.RequestException as e:
+            print(f'网络请求失败 (尝试 {attempt + 1}/{retry_count}): {str(e)}')
+            if attempt < retry_count - 1:
+                continue
+        except Exception as e:
+            print(f'未知错误 (尝试 {attempt + 1}/{retry_count}): {str(e)}')
+            if attempt < retry_count - 1:
+                continue
     
+    print(f'提取Bilibili视频ID失败，已重试 {retry_count} 次')
     return None
 
-def get_bilibili_video_url(url: str, cookie: Optional[str] = None, qn: Optional[str] = None) -> Optional[Dict[str, Any]]:
-    video_id = extract_bilibili_video_id(url, cookie)
-    if not video_id:
-        return None
+def get_bilibili_video_url(url: str, cookie: Optional[str] = None, qn: Optional[str] = None, retry_count: int = 3) -> Optional[Dict[str, Any]]:
+    print(f'开始获取Bilibili视频URL: URL={url}, qn={qn or "default"}, hasCookie={bool(cookie)}')
     
-    headers = {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-        'Referer': 'https://www.bilibili.com'
-    }
-    
-    if cookie:
-        headers['Cookie'] = cookie
-    else:
-        sessdata = cache.get('bilibili_sessdata')
-        if sessdata:
-            headers['Cookie'] = f'SESSDATA={sessdata}'
-    
-    quality = qn or '127'
-    
-    try:
-        api_url = f'https://api.bilibili.com/x/player/playurl?avid={video_id["aid"]}&cid={video_id["cid"]}&qn={quality}&fnval=16&fnver=0&fourk=1'
-        response = requests.get(api_url, headers=headers)
-        response.raise_for_status()
-        data = response.json()
-        
-        if data.get('code') == 0:
+    for attempt in range(retry_count):
+        try:
+            cached_sessdata = cache.get('bilibili_sessdata')
+            effective_cookie = cookie or cached_sessdata
+            
+            print(f'尝试 {attempt + 1}/{retry_count}: 使用Cookie={bool(effective_cookie)}')
+            
+            video_id = extract_bilibili_video_id(url, effective_cookie)
+            if not video_id or not video_id.get('aid') or not video_id.get('cid'):
+                print(f'无法提取Bilibili视频ID (尝试 {attempt + 1}/{retry_count})')
+                if attempt < retry_count - 1:
+                    continue
+                return None
+            
+            print(f'获取Bilibili视频: aid={video_id["aid"]}, cid={video_id["cid"]}, qn={qn or "default"}, hasCookie={bool(effective_cookie)}')
+            
+            quality = qn or '127'
+            api_url = f'https://api.bilibili.com/x/player/playurl?qn={quality}&otype=json&fourk=1&fnver=0&fnval=4048&avid={video_id["aid"]}&cid={video_id["cid"]}'
+            
+            print(f'请求播放URL API: {api_url}')
+            
+            headers = {
+                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+                'Referer': 'https://www.bilibili.com',
+                'Origin': 'https://www.bilibili.com'
+            }
+            
+            if effective_cookie:
+                headers['Cookie'] = f'SESSDATA={effective_cookie}'
+            
+            response = requests.get(api_url, headers=headers, timeout=15)
+            print(f'播放URL API响应状态码: {response.status_code}')
+            
+            response.raise_for_status()
+            data = response.json()
+            
+            print(f'播放URL API响应数据: code={data.get("code")}, message={data.get("message")}')
+            
+            if not data.get('data'):
+                print(f'Bilibili API返回数据无效 (尝试 {attempt + 1}/{retry_count}): {data}')
+                if attempt < retry_count - 1:
+                    continue
+                return None
+            
             play_data = data.get('data', {})
             
-            if 'dash' in play_data:
+            if play_data.get('dash') and play_data['dash'].get('video'):
                 dash_data = play_data['dash']
                 video_streams = dash_data.get('video', [])
                 audio_streams = dash_data.get('audio', [])
                 
+                print(f'检测到DASH格式: video_streams={len(video_streams)}, audio_streams={len(audio_streams)}')
+                
                 if video_streams:
                     video_info = video_streams[0]
                     video_url = video_info.get('baseUrl') or video_info.get('base_url')
+                    print(f'获取到DASH视频URL: {video_url[:100]}...')
                     
                     audio_url = None
                     audio_info = None
                     if audio_streams:
                         audio_info = audio_streams[0]
                         audio_url = audio_info.get('baseUrl') or audio_info.get('base_url')
+                        print(f'获取到DASH音频URL: {audio_url[:100]}...')
                     
+                    print(f'成功获取DASH视频信息')
                     return {
                         'type': 'dash',
                         'videoUrl': video_url,
                         'audioUrl': audio_url,
-                        'videoInfo': {
-                            'width': video_info.get('width'),
-                            'height': video_info.get('height'),
-                            'codecid': video_info.get('codecid'),
-                            'bandwidth': video_info.get('bandwidth')
-                        },
-                        'audioInfo': {
-                            'codecid': audio_info.get('codecid') if audio_info else None,
-                            'bandwidth': audio_info.get('bandwidth') if audio_info else None
-                        }
+                        'videoInfo': video_info,
+                        'audioInfo': audio_streams[0] if audio_streams else None
                     }
-            elif 'durl' in play_data:
-                durl_data = play_data['durl'][0]
+            
+            if play_data.get('durl') and len(play_data['durl']) > 0:
+                video_url = play_data['durl'][0]['url']
+                print(f'获取到DURL视频URL: {video_url[:100]}...')
+                print(f'成功获取DURL视频信息')
                 return {
-                    'type': 'flv',
-                    'videoUrl': durl_data['url'],
+                    'type': 'durl',
+                    'videoUrl': video_url,
                     'audioUrl': None,
                     'videoInfo': None,
                     'audioInfo': None
                 }
-    except requests.RequestException as e:
-        print(f'获取Bilibili视频URL失败: {str(e)}')
+            
+            print(f'未找到Bilibili视频URL (尝试 {attempt + 1}/{retry_count})')
+            if attempt < retry_count - 1:
+                continue
+            return None
+            
+        except requests.exceptions.Timeout as e:
+            print(f'请求超时 (尝试 {attempt + 1}/{retry_count}): {str(e)}')
+            if attempt < retry_count - 1:
+                continue
+        except requests.exceptions.HTTPError as e:
+            print(f'HTTP错误 (尝试 {attempt + 1}/{retry_count}): {str(e)}')
+            if attempt < retry_count - 1:
+                continue
+        except requests.RequestException as e:
+            print(f'网络请求失败 (尝试 {attempt + 1}/{retry_count}): {str(e)}')
+            if attempt < retry_count - 1:
+                continue
+        except Exception as e:
+            print(f'未知错误 (尝试 {attempt + 1}/{retry_count}): {str(e)}')
+            if attempt < retry_count - 1:
+                continue
     
+    print(f'获取Bilibili视频URL失败，已重试 {retry_count} 次')
     return None

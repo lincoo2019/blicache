@@ -681,6 +681,8 @@
             document.getElementById('bilibiliUrl').value = url;
         }
 
+        let currentAudioPlayer = null;
+
         async function playBilibiliVideo() {
             const url = document.getElementById('bilibiliUrl').value.trim();
             const quality = document.getElementById('videoQuality').value;
@@ -691,20 +693,147 @@
             }
 
             const videoPlayer = document.getElementById('bilibiliVideoPlayer');
-            const proxyUrl = `${API_BASE}/api/bilibili/proxy?url=${encodeURIComponent(url)}&quality=${quality}`;
             
-            showStatus('正在加载Bilibili视频...', 'info', 'bilibiliStatus');
+            if (currentAudioPlayer) {
+                currentAudioPlayer.pause();
+                currentAudioPlayer.src = '';
+                currentAudioPlayer = null;
+            }
             
-            videoPlayer.src = proxyUrl;
-            videoPlayer.load();
+            videoPlayer.pause();
+            videoPlayer.src = '';
+            videoPlayer.muted = false;
             
-            videoPlayer.onloadedmetadata = () => {
-                showStatus(`Bilibili视频加载成功！时长: ${formatDuration(videoPlayer.duration)}`, 'success', 'bilibiliStatus');
-            };
-            
-            videoPlayer.onerror = () => {
-                showStatus('Bilibili视频加载失败，请检查URL是否正确或是否已登录', 'error', 'bilibiliStatus');
-            };
+            showStatus('正在获取Bilibili视频信息...', 'info', 'bilibiliStatus');
+
+            try {
+                let infoUrl = `${API_BASE}/bilibili/info?url=${encodeURIComponent(url)}&qn=${quality}`;
+                const response = await fetch(infoUrl);
+                const data = await response.json();
+
+                if (!data.success) {
+                    throw new Error(data.error || '获取视频信息失败');
+                }
+
+                if (data.type === 'dash') {
+                    showStatus('正在加载DASH格式视频(Hi-Res音频)...', 'info', 'bilibiliStatus');
+                    
+                    if (!data.videoUrl) {
+                        throw new Error('未获取到视频URL');
+                    }
+
+                    if (!data.audioUrl) {
+                        throw new Error('未获取到音频URL');
+                    }
+
+                    videoPlayer.src = data.videoUrl;
+                    videoPlayer.muted = true;
+                    videoPlayer.load();
+
+                    currentAudioPlayer = document.createElement('audio');
+                    currentAudioPlayer.src = data.audioUrl;
+                    currentAudioPlayer.load();
+
+                    let audioReady = false;
+                    let videoReady = false;
+
+                    currentAudioPlayer.onloadedmetadata = () => {
+                        audioReady = true;
+                        console.log('音频已加载');
+                        checkReady();
+                    };
+
+                    videoPlayer.onloadedmetadata = () => {
+                        videoReady = true;
+                        console.log('视频已加载');
+                        checkReady();
+                    };
+
+                    function checkReady() {
+                        if (audioReady && videoReady) {
+                            showStatus('DASH视频加载成功！(Hi-Res音频)', 'success', 'bilibiliStatus');
+                            
+                            videoPlayer.onplay = () => {
+                                if (currentAudioPlayer) {
+                                    currentAudioPlayer.play();
+                                }
+                            };
+                            
+                            videoPlayer.onpause = () => {
+                                if (currentAudioPlayer) {
+                                    currentAudioPlayer.pause();
+                                }
+                            };
+                            
+                            videoPlayer.onseeking = () => {
+                                if (currentAudioPlayer) {
+                                    currentAudioPlayer.currentTime = videoPlayer.currentTime;
+                                }
+                            };
+                            
+                            videoPlayer.onseeked = () => {
+                                if (!videoPlayer.paused && currentAudioPlayer) {
+                                    currentAudioPlayer.play();
+                                }
+                            };
+                            
+                            videoPlayer.onended = () => {
+                                if (currentAudioPlayer) {
+                                    currentAudioPlayer.pause();
+                                    currentAudioPlayer.currentTime = 0;
+                                }
+                            };
+
+                            videoPlayer.play().then(() => {
+                                showStatus('开始播放(Hi-Res音频)', 'success', 'bilibiliStatus');
+                            }).catch(err => {
+                                console.error('播放失败:', err);
+                                showStatus('视频已加载，请点击播放按钮开始播放', 'info', 'bilibiliStatus');
+                            });
+                        }
+                    }
+
+                    if (currentAudioPlayer) {
+                        currentAudioPlayer.onerror = (e) => {
+                            console.error('音频加载错误:', e);
+                            showStatus('音频加载失败，请检查控制台', 'error', 'bilibiliStatus');
+                        };
+                    }
+
+                    videoPlayer.onerror = (e) => {
+                        console.error('视频加载错误:', e);
+                        showStatus('视频加载失败，请检查控制台', 'error', 'bilibiliStatus');
+                    };
+                } else {
+                    showStatus('正在加载Bilibili视频...', 'info', 'bilibiliStatus');
+                    
+                    let proxyUrl = `${API_BASE}/bilibili/proxy?url=${encodeURIComponent(url)}&qn=${quality}`;
+                    
+                    videoPlayer.src = proxyUrl;
+                    videoPlayer.load();
+                    
+                    videoPlayer.onloadedmetadata = () => {
+                        showStatus(`Bilibili视频加载成功！时长: ${formatDuration(videoPlayer.duration)}`, 'success', 'bilibiliStatus');
+                    };
+                    
+                    videoPlayer.onloadeddata = () => {
+                        videoPlayer.play().then(() => {
+                            showStatus('开始播放', 'success', 'bilibiliStatus');
+                        }).catch(err => {
+                            console.error('播放失败:', err);
+                            showStatus('视频已加载，请点击播放按钮开始播放', 'info', 'bilibiliStatus');
+                        });
+                    };
+                    
+                    videoPlayer.onerror = (e) => {
+                        console.error('视频加载错误:', e);
+                        showStatus('Bilibili视频加载失败，请检查控制台', 'error', 'bilibiliStatus');
+                    };
+                }
+            } catch (error) {
+                console.error('播放Bilibili视频失败:', error);
+                showStatus('播放失败: ' + error.message, 'error', 'bilibiliStatus');
+            }
         }
 
         async function preloadBilibiliVideo() {

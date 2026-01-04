@@ -4,20 +4,48 @@ from flask import Response
 import os
 import config
 from app.cache_manager import cache, FileCache
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
 
 def safe_base64(url: str) -> str:
     import hashlib
     return hashlib.md5(url.encode()).hexdigest()
 
+session = requests.Session()
+retry_strategy = Retry(
+    total=3,
+    backoff_factor=1,
+    status_forcelist=[429, 500, 502, 503, 504],
+    allowed_methods=["HEAD", "GET", "OPTIONS"]
+)
+adapter = HTTPAdapter(
+    max_retries=retry_strategy,
+    pool_connections=100,
+    pool_maxsize=100,
+    pool_block=False
+)
+session.mount("http://", adapter)
+session.mount("https://", adapter)
+session.verify = False
+
 def proxy_video_stream(url: str, cache_key: str, headers: Optional[dict] = None) -> Generator[bytes, None, None]:
     default_headers = {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+        'Accept': '*/*',
+        'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+        'Accept-Encoding': 'gzip, deflate, br',
+        'Referer': 'https://www.bilibili.com/',
+        'Origin': 'https://www.bilibili.com',
+        'Connection': 'keep-alive',
+        'Sec-Fetch-Dest': 'video',
+        'Sec-Fetch-Mode': 'no-cors',
+        'Sec-Fetch-Site': 'cross-site'
     }
     if headers:
         default_headers.update(headers)
     
     try:
-        response = requests.get(url, headers=default_headers, stream=True, timeout=30)
+        response = session.get(url, headers=default_headers, stream=True, timeout=30)
         response.raise_for_status()
         
         content_type = response.headers.get('Content-Type', 'video/mp4')
@@ -59,7 +87,16 @@ def stream_cached_video(cache_key: str, url: str, headers: Optional[dict] = None
 def proxy_and_cache_video(url: str, cache_key: str, headers: Optional[dict] = None, preload_size: Optional[int] = None) -> Response:
     """代理视频流并缓存，支持完整传输"""
     default_headers = {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+        'Accept': '*/*',
+        'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+        'Accept-Encoding': 'gzip, deflate, br',
+        'Referer': 'https://www.bilibili.com/',
+        'Origin': 'https://www.bilibili.com',
+        'Connection': 'keep-alive',
+        'Sec-Fetch-Dest': 'video',
+        'Sec-Fetch-Mode': 'no-cors',
+        'Sec-Fetch-Site': 'cross-site'
     }
     if headers:
         default_headers.update(headers)
@@ -68,8 +105,12 @@ def proxy_and_cache_video(url: str, cache_key: str, headers: Optional[dict] = No
     
     def generate():
         try:
-            response = requests.get(url, headers=default_headers, stream=True, timeout=60)
-            response.raise_for_status()
+            response = session.get(url, headers=default_headers, stream=True, timeout=60)
+            
+            if response.status_code != 200:
+                error_msg = f'HTTP {response.status_code}: {response.text[:200]}'
+                print(f'代理视频失败: {error_msg}')
+                raise Exception(f'代理视频失败: {error_msg}')
             
             content_type = response.headers.get('Content-Type', 'video/mp4')
             content_length = response.headers.get('Content-Length')
@@ -99,34 +140,32 @@ def proxy_and_cache_video(url: str, cache_key: str, headers: Optional[dict] = No
                 os.remove(file_path)
             raise Exception(f'代理视频失败: {str(e)}')
     
-    # 先获取视频信息以设置正确的响应头
-    try:
-        head_response = requests.head(url, headers=default_headers, timeout=10, allow_redirects=True)
-        content_type = head_response.headers.get('Content-Type', 'video/mp4')
-        content_length = head_response.headers.get('Content-Length')
-    except:
-        content_type = 'video/mp4'
-        content_length = None
-    
+    # 不预先设置 Content-Length，使用分块传输
     response_headers = {
-        'Content-Type': content_type,
+        'Content-Type': 'video/mp4',
         'Accept-Ranges': 'bytes',
         'Cache-Control': 'public, max-age=3600'
     }
     
-    if content_length:
-        response_headers['Content-Length'] = content_length
-    
     return Response(
         generate(),
-        mimetype=content_type,
+        mimetype='video/mp4',
         headers=response_headers
     )
 
 def preload_video(url: str, cache_key: str, headers: Optional[dict] = None, preload_size: Optional[int] = None) -> int:
     """预加载视频的前几MB数据"""
     default_headers = {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+        'Accept': '*/*',
+        'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+        'Accept-Encoding': 'gzip, deflate, br',
+        'Referer': 'https://www.bilibili.com/',
+        'Origin': 'https://www.bilibili.com',
+        'Connection': 'keep-alive',
+        'Sec-Fetch-Dest': 'video',
+        'Sec-Fetch-Mode': 'no-cors',
+        'Sec-Fetch-Site': 'cross-site'
     }
     if headers:
         default_headers.update(headers)
@@ -135,7 +174,7 @@ def preload_video(url: str, cache_key: str, headers: Optional[dict] = None, prel
     preload_size = preload_size or config.PRELOAD_SIZE
     
     try:
-        response = requests.get(url, headers=default_headers, stream=True, timeout=60)
+        response = session.get(url, headers=default_headers, stream=True, timeout=60)
         response.raise_for_status()
         
         content_type = response.headers.get('Content-Type', 'video/mp4')

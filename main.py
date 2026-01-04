@@ -84,13 +84,17 @@ def bilibili_info():
     if not url:
         return jsonify({'error': '缺少URL参数'}), 400
     
+    print(f'收到Bilibili视频信息请求: URL={url}, qn={qn or "default"}, hasCookie={bool(cookie)}')
+    
     try:
-        video_id = extract_bilibili_video_id(url, cookie)
+        video_id = extract_bilibili_video_id(url, cookie, retry_count=3)
         if not video_id or not video_id.get('aid') or not video_id.get('cid'):
+            print(f'无法提取Bilibili视频ID: {url}')
             return jsonify({'error': '无法提取Bilibili视频ID'}), 400
         
-        video_data = get_bilibili_video_url(url, cookie, qn)
+        video_data = get_bilibili_video_url(url, cookie, qn, retry_count=3)
         if not video_data:
+            print(f'无法获取Bilibili视频信息: {url}')
             return jsonify({'error': '无法获取Bilibili视频信息'}), 400
         
         print(f'获取Bilibili视频信息: {url}, type={video_data.get("type")}')
@@ -116,8 +120,9 @@ def bilibili_info():
             video_cache_key = f"{video_id['aid']}_{video_id['cid']}_video_{quality}"
             audio_cache_key = f"{video_id['aid']}_{video_id['cid']}_audio_default"
         
-        proxy_video_url = f"{dynamic_api_base}/bilibili/video-proxy?cacheKey={video_cache_key}&url={video_data['videoUrl']}" if video_data.get('videoUrl') else None
-        proxy_audio_url = f"{dynamic_api_base}/bilibili/audio-proxy?cacheKey={audio_cache_key}&url={video_data['audioUrl']}" if video_data.get('audioUrl') else None
+        from urllib.parse import quote
+        proxy_video_url = f"{dynamic_api_base}/bilibili/video-proxy?cacheKey={video_cache_key}&url={quote(video_data['videoUrl'], safe='')}&bvid={video_id.get('bvid', '')}" if video_data.get('videoUrl') else None
+        proxy_audio_url = f"{dynamic_api_base}/bilibili/audio-proxy?cacheKey={audio_cache_key}&url={quote(video_data['audioUrl'], safe='')}&bvid={video_id.get('bvid', '')}" if video_data.get('audioUrl') else None
         
         print(f'动态API_BASE: {dynamic_api_base}')
         print(f'视频缓存键: {video_cache_key}')
@@ -128,6 +133,9 @@ def bilibili_info():
         return jsonify({
             'success': True,
             'type': video_data.get('type'),
+            'bvid': video_id.get('bvid', ''),
+            'aid': video_id.get('aid', ''),
+            'cid': video_id.get('cid', ''),
             'videoUrl': proxy_video_url,
             'audioUrl': proxy_audio_url,
             'videoInfo': video_data.get('videoInfo'),
@@ -135,6 +143,8 @@ def bilibili_info():
         })
     except Exception as e:
         print(f'获取Bilibili视频信息失败: {str(e)}')
+        import traceback
+        traceback.print_exc()
         return jsonify({'error': f'获取Bilibili视频信息失败: {str(e)}'}), 500
 
 @app.route('/bilibili/video-proxy', methods=['GET'])
@@ -142,11 +152,18 @@ def bilibili_video_proxy():
     url = request.args.get('url')
     cache_key = request.args.get('cacheKey')
     cookie = request.args.get('cookie')
+    bvid = request.args.get('bvid')
     
     if not url:
         return jsonify({'error': '缺少URL参数'}), 400
     
     effective_cache_key = cache_key or f'bilibili_video_{safe_base64(url)}'
+    
+    # 获取保存的 SESSDATA
+    sessdata = cache.get('bilibili_sessdata')
+    effective_cookie = cookie
+    if sessdata and not effective_cookie:
+        effective_cookie = f'SESSDATA={sessdata}'
     
     try:
         if cache.has(effective_cache_key):
@@ -154,10 +171,28 @@ def bilibili_video_proxy():
             return stream_cached_video(effective_cache_key, url)
         
         print(f'开始代理Bilibili视频流: {effective_cache_key}')
-        headers = {'Referer': 'https://www.bilibili.com', 'Origin': 'https://www.bilibili.com'}
-        if cookie:
-            headers['Cookie'] = cookie
-        return proxy_and_cache_video(url, effective_cache_key, headers)
+        headers = {
+            'Referer': 'https://www.bilibili.com',
+            'Origin': 'https://www.bilibili.com',
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
+        }
+        if effective_cookie:
+            headers['Cookie'] = effective_cookie
+        
+        try:
+            return proxy_and_cache_video(url, effective_cache_key, headers)
+        except Exception as e:
+            error_msg = str(e)
+            if '403' in error_msg and bvid:
+                print(f'视频URL已过期，尝试刷新: {bvid}')
+                from app.bilibili import get_bilibili_video_url
+                video_data = get_bilibili_video_url(bvid, effective_cookie, retry_count=3)
+                if video_data and video_data.get('videoUrl'):
+                    print(f'刷新后的视频URL: {video_data["videoUrl"][:100]}...')
+                    new_url = video_data['videoUrl']
+                    new_cache_key = f'bilibili_video_{safe_base64(new_url)}'
+                    return proxy_and_cache_video(new_url, new_cache_key, headers)
+            raise
     except Exception as e:
         print(f'代理Bilibili视频流失败: {str(e)}')
         return jsonify({'error': f'代理Bilibili视频流失败: {str(e)}'}), 500
@@ -167,11 +202,18 @@ def bilibili_audio_proxy():
     url = request.args.get('url')
     cache_key = request.args.get('cacheKey')
     cookie = request.args.get('cookie')
+    bvid = request.args.get('bvid')
     
     if not url:
         return jsonify({'error': '缺少URL参数'}), 400
     
     effective_cache_key = cache_key or f'bilibili_audio_{safe_base64(url)}'
+    
+    # 获取保存的 SESSDATA
+    sessdata = cache.get('bilibili_sessdata')
+    effective_cookie = cookie
+    if sessdata and not effective_cookie:
+        effective_cookie = f'SESSDATA={sessdata}'
     
     try:
         if cache.has(effective_cache_key):
@@ -179,9 +221,14 @@ def bilibili_audio_proxy():
             return stream_cached_video(effective_cache_key, url)
         
         print(f'开始代理Bilibili音频流: {effective_cache_key}')
-        headers = {'Referer': 'https://www.bilibili.com', 'Origin': 'https://www.bilibili.com'}
-        if cookie:
-            headers['Cookie'] = cookie
+        headers = {
+            'Referer': 'https://www.bilibili.com',
+            'Origin': 'https://www.bilibili.com',
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
+        }
+        if effective_cookie:
+            headers['Cookie'] = effective_cookie
+        
         return proxy_and_cache_video(url, effective_cache_key, headers)
     except Exception as e:
         print(f'代理Bilibili音频流失败: {str(e)}')
