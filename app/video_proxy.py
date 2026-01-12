@@ -350,11 +350,17 @@ def stream_with_continue_cache(url: str, cache_key: str, headers: Optional[dict]
             start = int(match.group(1))
             end = int(match.group(2)) if match.group(2) else None
             
-            # 如果请求的开始位置在已缓存范围内
+            # 如果请求的开始位置在已缓存范围内，但结束位置超出缓存
+            # 需要继续下载未缓存的部分
             if start < cached_size:
-                # 可以从缓存返回这部分
-                print(f'Range 请求 {start}-{end}, 已缓存 {cached_size}, 从缓存返回')
-                return stream_cached_video(cache_key, url)
+                # 检查是否需要继续下载
+                if end is None or end >= cached_size:
+                    # 需要继续下载，不要直接返回缓存
+                    print(f'Range 请求 {start}-{end}, 已缓存 {cached_size}, 需要继续下载')
+                else:
+                    # 完全在缓存范围内，从缓存返回
+                    print(f'Range 请求 {start}-{end}, 已缓存 {cached_size}, 从缓存返回')
+                    return stream_cached_video(cache_key, url)
     
     # 需要继续下载
     try:
@@ -395,6 +401,49 @@ def stream_with_continue_cache(url: str, cache_key: str, headers: Optional[dict]
             try:
                 nonlocal cached_size
                 
+                # 如果有 Range 请求，只返回请求的范围
+                if range_header:
+                    import re
+                    match = re.search(r'bytes=(\d+)-(\d*)', range_header)
+                    if match:
+                        start = int(match.group(1))
+                        end = int(match.group(2)) if match.group(2) else None
+                        
+                        # 先返回已缓存的部分（如果在请求范围内）
+                        if start < cached_size:
+                            with open(file_path, 'rb') as f:
+                                f.seek(start)
+                                remaining = min(cached_size - start, end - start + 1 if end else cached_size - start)
+                                while remaining > 0:
+                                    chunk_size = min(65536, remaining)
+                                    chunk = f.read(chunk_size)
+                                    if not chunk:
+                                        break
+                                    remaining -= len(chunk)
+                                    yield chunk
+                            print(f'已返回缓存部分: {min(cached_size, end if end else cached_size) - start} 字节')
+                        
+                        # 如果需要继续下载
+                        if end is None or end >= cached_size:
+                            # 继续下载并追加到文件
+                            total_written = cached_size
+                            with open(file_path, 'ab') as f:
+                                for chunk in response.iter_content(chunk_size=65536):
+                                    if chunk:
+                                        f.write(chunk)
+                                        total_written += len(chunk)
+                                        yield chunk
+                            
+                            print(f'流式下载完成，总大小: {total_written} 字节')
+                            
+                            cache.set(cache_key, {
+                                'url': url,
+                                'content_type': content_type,
+                                'size': total_written
+                            })
+                        return
+                
+                # 没有 Range 请求，返回整个文件
                 # 先返回已缓存的部分
                 if cached_size > 0:
                     with open(file_path, 'rb') as f:
@@ -424,12 +473,32 @@ def stream_with_continue_cache(url: str, cache_key: str, headers: Optional[dict]
                 
             except Exception as e:
                 print(f'流式下载失败: {str(e)}')
+                import traceback
+                traceback.print_exc()
         
         response_headers = {
             'Content-Type': content_type,
             'Accept-Ranges': 'bytes',
             'Cache-Control': 'public, max-age=3600'
         }
+        
+        # 如果有 Range 请求，返回 206 状态码和 Content-Range
+        if range_header:
+            import re
+            match = re.search(r'bytes=(\d+)-(\d*)', range_header)
+            if match:
+                start = int(match.group(1))
+                end = int(match.group(2)) if match.group(2) else (total_size - 1 if total_size else None)
+                if end is not None:
+                    response_headers['Content-Range'] = f'bytes {start}-{end}/{total_size if total_size else "*"}'
+                    response_headers['Content-Length'] = str(end - start + 1)
+                    return Response(
+                        generate(),
+                        status=206,
+                        mimetype=content_type,
+                        headers=response_headers
+                    )
+        
         if total_size:
             response_headers['Content-Length'] = str(total_size)
         

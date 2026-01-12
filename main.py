@@ -162,10 +162,6 @@ def bilibili_video_proxy():
     sessdata = cache.get('bilibili_sessdata')
     
     try:
-        if cache.has(effective_cache_key):
-            print(f'视频缓存命中: {effective_cache_key}')
-            return stream_cached_video(effective_cache_key, url)
-        
         print(f'开始代理Bilibili视频流: {effective_cache_key}')
         print(f'使用SESSDATA: {bool(sessdata)}')
         
@@ -177,7 +173,7 @@ def bilibili_video_proxy():
         if sessdata:
             headers['Cookie'] = f'SESSDATA={sessdata}'
         
-        return proxy_and_cache_video(url, effective_cache_key, headers)
+        return stream_with_continue_cache(url, effective_cache_key, headers)
     except Exception as e:
         print(f'代理Bilibili视频流失败: {str(e)}')
         return jsonify({'error': f'代理Bilibili视频流失败: {str(e)}'}), 500
@@ -197,10 +193,6 @@ def bilibili_audio_proxy():
     sessdata = cache.get('bilibili_sessdata')
     
     try:
-        if cache.has(effective_cache_key):
-            print(f'音频缓存命中: {effective_cache_key}')
-            return stream_cached_video(effective_cache_key, url)
-        
         print(f'开始代理Bilibili音频流: {effective_cache_key}')
         print(f'使用SESSDATA: {bool(sessdata)}')
         
@@ -212,7 +204,7 @@ def bilibili_audio_proxy():
         if sessdata:
             headers['Cookie'] = f'SESSDATA={sessdata}'
         
-        return proxy_and_cache_video(url, effective_cache_key, headers)
+        return stream_with_continue_cache(url, effective_cache_key, headers)
     except Exception as e:
         print(f'代理Bilibili音频流失败: {str(e)}')
         return jsonify({'error': f'代理Bilibili音频流失败: {str(e)}'}), 500
