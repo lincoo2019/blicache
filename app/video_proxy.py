@@ -66,7 +66,15 @@ def stream_cached_video(cache_key: str, url: str, headers: Optional[dict] = None
     
     file_size = os.path.getsize(file_path)
     
-    # 使用 total_size 作为完整文件大小，否则使用已缓存大小
+    # 尝试从缓存信息中获取总文件大小
+    if total_size is None:
+        cache_info = cache.get(cache_key)
+        if cache_info and 'total_size' in cache_info:
+            total_size = cache_info['total_size']
+            print(f'从缓存信息获取总文件大小: {total_size}')
+    
+    # 使用 total_size 作为完整文件大小
+    # 如果仍然为 None，使用当前文件大小（表示缓存可能已完整）
     total_file_size = total_size if total_size is not None else file_size
     
     # 处理 Range 请求
@@ -338,17 +346,29 @@ def stream_with_continue_cache(url: str, cache_key: str, headers: Optional[dict]
     # 检查缓存状态
     cache_info = cache.get(cache_key)
     
-    # 如果缓存已完成，直接从缓存返回
-    if cache_info and not cache_info.get('preloaded') and os.path.exists(file_path):
-        print(f'缓存完全命中: {cache_key}')
-        return stream_cached_video(cache_key, url)
-    
     # 检查部分缓存
     cached_size = 0
     total_file_size = None
+    is_cache_complete = False
+    
     if os.path.exists(file_path):
         cached_size = os.path.getsize(file_path)
-        print(f'发现部分缓存: {cache_key}, 已缓存 {cached_size} 字节')
+        print(f'发现缓存文件: {cache_key}, 已缓存 {cached_size} 字节')
+        
+        # 从缓存信息中获取总文件大小
+        if cache_info and 'total_size' in cache_info:
+            total_file_size = cache_info['total_size']
+            print(f'从缓存信息获取总文件大小: {total_file_size}')
+            
+            # 检查缓存是否完整
+            if cached_size >= total_file_size and not cache_info.get('preloaded'):
+                is_cache_complete = True
+                print(f'缓存已完整: {cached_size}/{total_file_size}')
+    
+    # 如果缓存已完成，直接从缓存返回
+    if is_cache_complete:
+        print(f'缓存完全命中: {cache_key}')
+        return stream_cached_video(cache_key, url, total_size=total_file_size)
     
     # 处理客户端 Range 请求
     range_header = request.headers.get('Range')
@@ -363,108 +383,104 @@ def stream_with_continue_cache(url: str, cache_key: str, headers: Optional[dict]
             
             # 如果请求的开始位置在已缓存范围内
             if start < cached_size:
-                # 检查是否需要继续下载
-                if end is None or end >= cached_size:
-                    # 需要继续下载，但先返回缓存部分
-                    print(f'Range 请求 {start}-{end}, 已缓存 {cached_size}, 先返回缓存部分并继续下载')
-                    
-                    # 先获取完整文件大小
+                # 先获取完整文件大小（如果还没有）
+                if total_file_size is None:
                     try:
-                        head_response = session.head(url, headers=default_headers, timeout=30, verify=False)
+                        # 使用 HEAD 请求获取文件大小，允许重定向
+                        head_response = session.head(url, headers=default_headers, timeout=30, verify=False, allow_redirects=True)
+                        
+                        if head_response.history:
+                            print(f'HEAD 请求被重定向，最终URL: {head_response.url}')
+                        
                         if 'Content-Length' in head_response.headers:
                             total_file_size = int(head_response.headers['Content-Length'])
                             print(f'获取到完整文件大小: {total_file_size} 字节')
+                            
+                            # 保存到缓存信息
+                            cache.set(cache_key, {
+                                'url': url,
+                                'content_type': 'video/mp4',
+                                'size': cached_size,
+                                'total_size': total_file_size,
+                                'preloaded': True
+                            })
+                        else:
+                            print(f'HEAD 响应中没有 Content-Length，响应头: {dict(head_response.headers)}')
                     except Exception as e:
                         print(f'获取文件大小失败: {str(e)}')
+                
+                # 检查缓存是否不完整
+                is_partial = total_file_size is None or cached_size < total_file_size
+                
+                # 如果缓存不完整，启动后台下载
+                if is_partial:
+                    print(f'缓存不完整 ({cached_size}/{total_file_size or "未知"}), 启动后台下载')
                     
                     # 启动后台下载任务
                     def background_download():
                         try:
                             request_headers = default_headers.copy()
                             request_headers['Range'] = f'bytes={cached_size}-'
-                            print(f'后台从断点继续下载: {cached_size}')
+                            print(f'🔄 后台从断点继续下载: {cached_size}')
                             
                             response = session.get(url, headers=request_headers, stream=True, timeout=30, verify=False)
                             
                             if response.status_code == 206:
                                 content_type = response.headers.get('Content-Type', 'video/mp4')
+                                content_length = response.headers.get('Content-Length')
+                                
+                                # 计算总文件大小
+                                calculated_total = None
+                                if content_length:
+                                    calculated_total = int(content_length) + cached_size
+                                    print(f'📊 从响应头计算完整文件大小: {calculated_total} 字节')
+                                
                                 total_written = cached_size
                                 with open(file_path, 'ab') as f:
                                     for chunk in response.iter_content(chunk_size=65536):
                                         if chunk:
                                             f.write(chunk)
                                             total_written += len(chunk)
+                                            
+                                            # 每下载10MB打印一次进度
+                                            if total_written % 10485760 < 65536:
+                                                progress = (total_written / calculated_total * 100) if calculated_total else 0
+                                                print(f'📥 后台下载进度: {total_written}/{calculated_total or "未知"} ({progress:.1f}%)')
                                 
-                                print(f'后台下载完成，总大小: {total_written} 字节')
+                                print(f'✅ 后台下载完成，总大小: {total_written} 字节')
                                 
+                                # 更新缓存信息，标记为完整
                                 cache.set(cache_key, {
                                     'url': url,
                                     'content_type': content_type,
-                                    'size': total_written
+                                    'size': total_written,
+                                    'total_size': calculated_total or total_written
                                 })
+                            elif response.status_code == 416:
+                                print(f'✅ 后台下载：文件已完整 (416 Range Not Satisfiable)')
+                                # 标记为完整
+                                cache.set(cache_key, {
+                                    'url': url,
+                                    'content_type': 'video/mp4',
+                                    'size': cached_size,
+                                    'total_size': cached_size
+                                })
+                            else:
+                                print(f'❌ 后台下载失败: HTTP {response.status_code}')
                         except Exception as e:
-                            print(f'后台下载失败: {str(e)}')
+                            print(f'❌ 后台下载失败: {str(e)}')
+                            import traceback
+                            traceback.print_exc()
                     
                     # 在后台线程中继续下载
                     import threading
                     thread = threading.Thread(target=background_download)
                     thread.daemon = True
                     thread.start()
-                    
-                    # 立即返回缓存部分，传递完整文件大小
-                    return stream_cached_video(cache_key, url, total_size=total_file_size)
-                else:
-                    # 完全在缓存范围内，但检查是否接近缓存边界
-                    # 如果请求的结束位置接近缓存大小（相差小于10MB），也启动后台下载
-                    if cached_size - end < 10485760:  # 10MB
-                        print(f'Range 请求 {start}-{end}, 已缓存 {cached_size}, 接近缓存边界，启动后台下载')
-                        
-                        # 先获取完整文件大小
-                        try:
-                            head_response = session.head(url, headers=default_headers, timeout=30, verify=False)
-                            if 'Content-Length' in head_response.headers:
-                                total_file_size = int(head_response.headers['Content-Length'])
-                                print(f'获取到完整文件大小: {total_file_size} 字节')
-                        except Exception as e:
-                            print(f'获取文件大小失败: {str(e)}')
-                        
-                        # 启动后台下载任务
-                        def background_download():
-                            try:
-                                request_headers = default_headers.copy()
-                                request_headers['Range'] = f'bytes={cached_size}-'
-                                print(f'后台从断点继续下载: {cached_size}')
-                                
-                                response = session.get(url, headers=request_headers, stream=True, timeout=30, verify=False)
-                                
-                                if response.status_code == 206:
-                                    content_type = response.headers.get('Content-Type', 'video/mp4')
-                                    total_written = cached_size
-                                    with open(file_path, 'ab') as f:
-                                        for chunk in response.iter_content(chunk_size=65536):
-                                            if chunk:
-                                                f.write(chunk)
-                                                total_written += len(chunk)
-                                    
-                                    print(f'后台下载完成，总大小: {total_written} 字节')
-                                    
-                                    cache.set(cache_key, {
-                                        'url': url,
-                                        'content_type': content_type,
-                                        'size': total_written
-                                    })
-                            except Exception as e:
-                                print(f'后台下载失败: {str(e)}')
-                        
-                        # 在后台线程中继续下载
-                        import threading
-                        thread = threading.Thread(target=background_download)
-                        thread.daemon = True
-                        thread.start()
-                    
-                    # 完全在缓存范围内，从缓存返回，传递完整文件大小
-                    print(f'Range 请求 {start}-{end}, 已缓存 {cached_size}, 从缓存返回')
-                    return stream_cached_video(cache_key, url, total_size=total_file_size)
+                
+                # 从缓存返回
+                print(f'📤 Range 请求 {start}-{end}, 已缓存 {cached_size}, 从缓存返回')
+                return stream_cached_video(cache_key, url, total_size=total_file_size)
     
     # 需要继续下载
     try:
