@@ -7,7 +7,7 @@ import hashlib
 sys.path.insert(0, os.path.dirname(__file__))
 
 from app.cache_manager import cache, FileCache
-from app.video_proxy import proxy_and_cache_video, preload_video, stream_cached_video, get_cache_status, stream_with_continue_cache
+from app.video_proxy import proxy_and_cache_video, preload_video, stream_cached_video, get_cache_status, stream_with_continue_cache, download_to_completion
 from app.bilibili import extract_bilibili_video_id, get_bilibili_video_url, get_best_bilibili_streams
 from app.coursera import get_coursera_video_info, get_coursera_video_url
 from app.youtube import get_youtube_video_info, get_youtube_video_url
@@ -32,6 +32,15 @@ def serve_static(filename):
 
 def safe_base64(url: str) -> str:
     return hashlib.md5(url.encode()).hexdigest()
+
+def _merge_cache_info(cache_key: str, updates: dict) -> None:
+    existing = cache.get(cache_key)
+    if existing and isinstance(existing, dict):
+        merged = dict(existing)
+        merged.update(updates)
+        cache.set(cache_key, merged)
+    else:
+        cache.set(cache_key, updates)
 
 @app.route('/proxy', methods=['GET'])
 def proxy():
@@ -631,6 +640,207 @@ def cache_status():
         'stats': stats
     })
 
+@app.route('/api/cache/stream', methods=['GET'])
+def api_cache_stream():
+    cache_key = request.args.get('cacheKey')
+    if not cache_key:
+        return jsonify({'success': False, 'error': '缺少cacheKey参数'}), 400
+
+    file_path = FileCache.get_file_path(cache_key)
+    if not os.path.exists(file_path):
+        return jsonify({'success': False, 'error': '缓存文件不存在'}), 404
+
+    cache_info = cache.get(cache_key)
+    url = None
+    if cache_info and isinstance(cache_info, dict):
+        url = cache_info.get('url')
+    return stream_cached_video(cache_key, url or '')
+
+@app.route('/api/cache/list', methods=['GET'])
+def api_cache_list():
+    protocol = request.scheme
+    host = request.host
+    dynamic_api_base = f'{protocol}://{host}'
+
+    cache_dir = config.CACHE_DIR
+    files = []
+    if os.path.exists(cache_dir):
+        for filename in os.listdir(cache_dir):
+            if filename.startswith('.'):
+                continue
+            file_path = os.path.join(cache_dir, filename)
+            if not os.path.isfile(file_path):
+                continue
+            try:
+                files.append({
+                    'cacheKey': filename,
+                    'size': os.path.getsize(file_path),
+                    'mtime': os.path.getmtime(file_path)
+                })
+            except Exception:
+                continue
+
+    import re
+    grouped_video = {}
+    grouped_audio = {}
+    grouped_keys = set()
+
+    for entry in files:
+        cache_key = entry['cacheKey']
+        m_video = re.match(r'^(\d+_\d+)_video_', cache_key)
+        if m_video:
+            group_id = m_video.group(1)
+            grouped_video[group_id] = entry
+            grouped_keys.add(cache_key)
+            continue
+        m_audio = re.match(r'^(\d+_\d+)_audio_', cache_key)
+        if m_audio:
+            group_id = m_audio.group(1)
+            grouped_audio[group_id] = entry
+            grouped_keys.add(cache_key)
+            continue
+
+    items = []
+
+    def build_stream(cache_key: str, stream_type: str):
+        cache_info = cache.get(cache_key)
+        url = cache_info.get('url') if cache_info and isinstance(cache_info, dict) else None
+        expected_size = None
+        downloading = False
+        if cache_info and isinstance(cache_info, dict):
+            expected_size = cache_info.get('total_size') or cache_info.get('expected_size')
+            downloading = bool(cache_info.get('downloading'))
+        status = get_cache_status(cache_key, expected_size)
+        stream_url = f"{dynamic_api_base}/api/cache/stream?cacheKey={cache_key}"
+        if url:
+            from urllib.parse import quote
+            stream_url = f"{dynamic_api_base}/api/bilibili/stream-proxy?type={stream_type}&cacheKey={cache_key}&url={quote(url, safe='')}"
+        return {
+            'cacheKey': cache_key,
+            'url': url,
+            'streamUrl': stream_url,
+            'status': status.get('status'),
+            'progress': status.get('progress'),
+            'cachedSize': status.get('cached_size'),
+            'totalSize': expected_size,
+            'downloading': downloading
+        }
+
+    group_ids = set(grouped_video.keys()) | set(grouped_audio.keys())
+    for group_id in group_ids:
+        video_entry = grouped_video.get(group_id)
+        audio_entry = grouped_audio.get(group_id)
+        video_key = video_entry['cacheKey'] if video_entry else None
+        audio_key = audio_entry['cacheKey'] if audio_entry else None
+
+        title = None
+        thumbnail = None
+        for k in [video_key, audio_key]:
+            if not k:
+                continue
+            info = cache.get(k)
+            if info and isinstance(info, dict):
+                title = title or info.get('title')
+                thumbnail = thumbnail or info.get('thumbnail') or info.get('pic')
+
+        items.append({
+            'id': group_id,
+            'title': title,
+            'thumbnail': thumbnail,
+            'video': build_stream(video_key, 'video') if video_key else None,
+            'audio': build_stream(audio_key, 'audio') if audio_key else None,
+            'updatedAt': max(video_entry['mtime'] if video_entry else 0, audio_entry['mtime'] if audio_entry else 0)
+        })
+
+    for entry in files:
+        cache_key = entry['cacheKey']
+        if cache_key in grouped_keys:
+            continue
+        cache_info = cache.get(cache_key)
+        expected_size = None
+        downloading = False
+        url = None
+        title = None
+        thumbnail = None
+        if cache_info and isinstance(cache_info, dict):
+            expected_size = cache_info.get('total_size') or cache_info.get('expected_size')
+            downloading = bool(cache_info.get('downloading'))
+            url = cache_info.get('url')
+            title = cache_info.get('title')
+            thumbnail = cache_info.get('thumbnail') or cache_info.get('pic')
+        status = get_cache_status(cache_key, expected_size)
+        items.append({
+            'id': cache_key,
+            'title': title,
+            'thumbnail': thumbnail,
+            'video': {
+                'cacheKey': cache_key,
+                'url': url,
+                'streamUrl': f"{dynamic_api_base}/api/cache/stream?cacheKey={cache_key}",
+                'status': status.get('status'),
+                'progress': status.get('progress'),
+                'cachedSize': status.get('cached_size'),
+                'totalSize': expected_size,
+                'downloading': downloading
+            },
+            'audio': None,
+            'updatedAt': entry['mtime']
+        })
+
+    items.sort(key=lambda x: x.get('updatedAt') or 0, reverse=True)
+    return jsonify({'success': True, 'items': items})
+
+@app.route('/api/cache/continue', methods=['POST'])
+def api_cache_continue():
+    data = request.get_json() or {}
+    keys = data.get('cacheKeys')
+    if isinstance(keys, str):
+        keys = [keys]
+    if not keys:
+        single = data.get('cacheKey')
+        if single:
+            keys = [single]
+
+    if not keys:
+        return jsonify({'success': False, 'error': '缺少cacheKey参数'}), 400
+
+    url_overrides = data.get('urls') if isinstance(data.get('urls'), dict) else {}
+
+    sessdata = cache.get('bilibili_sessdata')
+    bilibili_headers = {
+        'Referer': 'https://www.bilibili.com',
+        'Origin': 'https://www.bilibili.com',
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
+    }
+    if sessdata:
+        bilibili_headers['Cookie'] = f'SESSDATA={sessdata}'
+
+    import threading
+
+    started = []
+    for cache_key in keys:
+        cache_info = cache.get(cache_key)
+        url = url_overrides.get(cache_key)
+        if not url and cache_info and isinstance(cache_info, dict):
+            url = cache_info.get('url')
+        if not url:
+            continue
+
+        headers = bilibili_headers if ('_video_' in cache_key or '_audio_' in cache_key) else None
+
+        def run_download(key: str, target_url: str, req_headers):
+            try:
+                download_to_completion(target_url, key, req_headers)
+            except Exception as e:
+                print(f'继续下载失败: cacheKey={key}, error={str(e)}')
+
+        thread = threading.Thread(target=run_download, args=(cache_key, url, headers))
+        thread.daemon = True
+        thread.start()
+        started.append(cache_key)
+
+    return jsonify({'success': True, 'started': started})
+
 @app.route('/api/cache/stats', methods=['GET'])
 def cache_stats():
     keys = cache.keys()
@@ -862,6 +1072,13 @@ def api_bilibili_stream():
             else:
                 audio_cache_key = f"{video_id['aid']}_{video_id['cid']}_audio_default"
             
+            title = video_id.get('title')
+            thumbnail = video_id.get('pic')
+            if video_data.get('videoUrl'):
+                _merge_cache_info(video_cache_key, {'url': video_data.get('videoUrl'), 'title': title, 'thumbnail': thumbnail, 'sourceUrl': url, 'platform': 'bilibili'})
+            if video_data.get('audioUrl'):
+                _merge_cache_info(audio_cache_key, {'url': video_data.get('audioUrl'), 'title': title, 'thumbnail': thumbnail, 'sourceUrl': url, 'platform': 'bilibili'})
+
             # 获取缓存状态
             video_expected_size = video_info.get('size') if video_info else None
             audio_expected_size = audio_info.get('size') if audio_info else None
@@ -883,6 +1100,8 @@ def api_bilibili_stream():
                 'bvid': video_id.get('bvid', ''),
                 'aid': video_id.get('aid', ''),
                 'cid': video_id.get('cid', ''),
+                'title': title,
+                'thumbnail': thumbnail,
                 'videoUrl': proxy_video_url,
                 'audioUrl': proxy_audio_url,
                 'videoCacheStatus': video_cache_info['status'],
@@ -897,6 +1116,10 @@ def api_bilibili_stream():
         else:
             # DURL 格式 (无单独音频)
             video_cache_key = f"{video_id['aid']}_{video_id['cid']}_video_{qn}"
+            title = video_id.get('title')
+            thumbnail = video_id.get('pic')
+            if video_data.get('videoUrl'):
+                _merge_cache_info(video_cache_key, {'url': video_data.get('videoUrl'), 'title': title, 'thumbnail': thumbnail, 'sourceUrl': url, 'platform': 'bilibili'})
             video_cache_info = get_cache_status(video_cache_key)
             
             from urllib.parse import quote
@@ -908,6 +1131,8 @@ def api_bilibili_stream():
                 'bvid': video_id.get('bvid', ''),
                 'aid': video_id.get('aid', ''),
                 'cid': video_id.get('cid', ''),
+                'title': title,
+                'thumbnail': thumbnail,
                 'videoUrl': proxy_video_url,
                 'audioUrl': None,
                 'videoCacheStatus': video_cache_info['status'],

@@ -38,6 +38,15 @@ session.verify = False  # 禁用 SSL 验证
 _file_write_locks = defaultdict(Lock)
 _download_state_locks = defaultdict(Lock)
 
+def _set_cache_info(cache_key: str, updates: dict) -> None:
+    existing = cache.get(cache_key)
+    if existing and isinstance(existing, dict):
+        merged = dict(existing)
+        merged.update(updates)
+        cache.set(cache_key, merged)
+    else:
+        cache.set(cache_key, updates)
+
 def get_bilibili_headers(cookie: Optional[str] = None) -> dict:
     """获取 Bilibili 请求头"""
     headers = {
@@ -89,7 +98,7 @@ def stream_cached_video(cache_key: str, url: str, headers: Optional[dict] = None
                         f.truncate(total_size)
                     file_size = total_size
                     cache_info = cache.get(cache_key)
-                    cache.set(cache_key, {
+                    _set_cache_info(cache_key, {
                         'url': url,
                         'content_type': cache_info.get('content_type') if isinstance(cache_info, dict) else None,
                         'size': file_size,
@@ -316,7 +325,7 @@ def proxy_and_cache_video(url: str, cache_key: str, headers: Optional[dict] = No
                 
                 print(f'视频代理完成，总大小: {total_written} 字节')
                 
-                cache.set(cache_key, {
+                _set_cache_info(cache_key, {
                     'url': url,
                     'content_type': content_type,
                     'size': total_written
@@ -381,7 +390,7 @@ def preload_video(url: str, cache_key: str, headers: Optional[dict] = None, prel
         
         print(f'预加载完成，大小: {total_written} 字节')
         
-        cache.set(cache_key, {
+        _set_cache_info(cache_key, {
             'url': url,
             'content_type': content_type,
             'size': total_written,
@@ -394,6 +403,124 @@ def preload_video(url: str, cache_key: str, headers: Optional[dict] = None, prel
         if os.path.exists(file_path):
             os.remove(file_path)
         raise Exception(f'预加载视频失败: {str(e)}')
+
+def download_to_completion(url: str, cache_key: str, headers: Optional[dict] = None) -> dict:
+    default_headers = {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+        'Accept': '*/*',
+        'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+    }
+    if headers:
+        default_headers.update(headers)
+
+    file_path = FileCache.get_file_path(cache_key)
+
+    state_lock = _download_state_locks[cache_key]
+    with state_lock:
+        latest = cache.get(cache_key)
+        if latest and isinstance(latest, dict) and latest.get('downloading'):
+            return {'cache_key': cache_key, 'status': 'downloading'}
+        _set_cache_info(cache_key, {
+            'url': url,
+            'content_type': latest.get('content_type') if isinstance(latest, dict) else None,
+            'size': latest.get('size') if isinstance(latest, dict) else None,
+            'total_size': latest.get('total_size') if isinstance(latest, dict) else None,
+            'downloading': True
+        })
+
+    try:
+        lock = _file_write_locks[file_path]
+        with lock:
+            current_size = os.path.getsize(file_path) if os.path.exists(file_path) else 0
+
+        total_size = None
+        cache_info = cache.get(cache_key)
+        if cache_info and isinstance(cache_info, dict):
+            total_size = cache_info.get('total_size') or cache_info.get('expected_size')
+
+        if total_size is None:
+            total_size = _get_total_size_via_head(url, default_headers)
+        if total_size is None:
+            total_size = _get_total_size_via_range_probe(url, default_headers)
+
+        if total_size is not None and current_size >= total_size:
+            _set_cache_info(cache_key, {
+                'url': url,
+                'content_type': cache_info.get('content_type') if isinstance(cache_info, dict) else None,
+                'size': current_size,
+                'total_size': total_size,
+                'downloading': False
+            })
+            return {'cache_key': cache_key, 'status': 'hit', 'cached_size': current_size, 'total_size': total_size}
+
+        request_headers = default_headers.copy()
+        request_headers['Range'] = f'bytes={current_size}-'
+        response = session.get(url, headers=request_headers, stream=True, timeout=60, verify=False, allow_redirects=True)
+
+        if response.status_code == 416:
+            final_total = _extract_total_size_from_content_range(response.headers.get('Content-Range'))
+            _set_cache_info(cache_key, {
+                'url': url,
+                'content_type': cache_info.get('content_type') if isinstance(cache_info, dict) else None,
+                'size': current_size,
+                'total_size': final_total or total_size or current_size,
+                'downloading': False
+            })
+            return {'cache_key': cache_key, 'status': 'hit', 'cached_size': current_size, 'total_size': final_total or total_size}
+
+        if response.status_code not in [200, 206]:
+            return {'cache_key': cache_key, 'status': 'error', 'http_status': response.status_code}
+
+        content_type = response.headers.get('Content-Type') or (cache_info.get('content_type') if isinstance(cache_info, dict) else None) or ('audio/mp4' if 'audio' in cache_key else 'video/mp4')
+        content_range = response.headers.get('Content-Range')
+        total_from_range = _extract_total_size_from_content_range(content_range)
+        if total_from_range is None and response.headers.get('Content-Length'):
+            try:
+                total_from_range = int(response.headers['Content-Length']) + current_size
+            except Exception:
+                total_from_range = None
+        effective_total = total_from_range or total_size
+
+        written = current_size
+        lock = _file_write_locks[file_path]
+        with lock:
+            with open(file_path, 'ab') as f:
+                for chunk in response.iter_content(chunk_size=65536):
+                    if not chunk:
+                        continue
+                    if effective_total is not None:
+                        remaining = effective_total - written
+                        if remaining <= 0:
+                            break
+                        if len(chunk) > remaining:
+                            chunk = chunk[:remaining]
+                    f.write(chunk)
+                    written += len(chunk)
+
+            if effective_total is not None and written > effective_total:
+                with open(file_path, 'r+b') as f:
+                    f.truncate(effective_total)
+                written = effective_total
+
+        _set_cache_info(cache_key, {
+            'url': url,
+            'content_type': content_type,
+            'size': written,
+            'total_size': effective_total or written,
+            'downloading': False
+        })
+
+        status = 'hit' if effective_total is not None and written >= effective_total else 'partial'
+        return {'cache_key': cache_key, 'status': status, 'cached_size': written, 'total_size': effective_total}
+    finally:
+        try:
+            latest = cache.get(cache_key)
+            if latest and isinstance(latest, dict) and latest.get('downloading'):
+                updated = dict(latest)
+                updated['downloading'] = False
+                _set_cache_info(cache_key, updated)
+        except Exception:
+            pass
 
 def get_cache_status(cache_key: str, expected_size: Optional[int] = None) -> dict:
     """
@@ -497,7 +624,7 @@ def stream_with_continue_cache(url: str, cache_key: str, headers: Optional[dict]
                             with open(file_path, 'r+b') as f:
                                 f.truncate(total_file_size)
                             cached_size = total_file_size
-                            cache.set(cache_key, {
+                            _set_cache_info(cache_key, {
                                 'url': url,
                                 'content_type': cache_info.get('content_type') if isinstance(cache_info, dict) else None,
                                 'size': cached_size,
@@ -542,7 +669,7 @@ def stream_with_continue_cache(url: str, cache_key: str, headers: Optional[dict]
                     if latest_cache_info and isinstance(latest_cache_info, dict) and latest_cache_info.get('downloading'):
                         should_start_background = False
                     if should_start_background:
-                        cache.set(cache_key, {
+                        _set_cache_info(cache_key, {
                             'url': url,
                             'content_type': cached_content_type,
                             'size': cached_size,
@@ -570,7 +697,7 @@ def stream_with_continue_cache(url: str, cache_key: str, headers: Optional[dict]
                                     effective_total_size = _get_total_size_via_range_probe(url, default_headers)
 
                             if effective_total_size is not None and resume_offset >= effective_total_size:
-                                cache.set(cache_key, {
+                                _set_cache_info(cache_key, {
                                     'url': url,
                                     'content_type': cached_content_type,
                                     'size': resume_offset,
@@ -619,7 +746,7 @@ def stream_with_continue_cache(url: str, cache_key: str, headers: Optional[dict]
                                                 f.truncate(calculated_total)
                                     total_written = calculated_total
 
-                                cache.set(cache_key, {
+                                _set_cache_info(cache_key, {
                                     'url': url,
                                     'content_type': content_type,
                                     'size': total_written,
@@ -634,7 +761,7 @@ def stream_with_continue_cache(url: str, cache_key: str, headers: Optional[dict]
                                             with open(file_path, 'r+b') as f:
                                                 f.truncate(total_from_416)
                                     resume_offset = total_from_416
-                                cache.set(cache_key, {
+                                _set_cache_info(cache_key, {
                                     'url': url,
                                     'content_type': cached_content_type,
                                     'size': resume_offset,
@@ -652,7 +779,7 @@ def stream_with_continue_cache(url: str, cache_key: str, headers: Optional[dict]
                                 if latest and isinstance(latest, dict) and latest.get('downloading'):
                                     updated = dict(latest)
                                     updated['downloading'] = False
-                                    cache.set(cache_key, updated)
+                                    _set_cache_info(cache_key, updated)
                             except Exception:
                                 pass
                             try:
@@ -686,7 +813,7 @@ def stream_with_continue_cache(url: str, cache_key: str, headers: Optional[dict]
                                         cached_size = total_file_size
                             except Exception:
                                 pass
-                        cache.set(cache_key, {
+                        _set_cache_info(cache_key, {
                             'url': url,
                             'content_type': cached_content_type,
                             'size': cached_size,
@@ -744,7 +871,7 @@ def stream_with_continue_cache(url: str, cache_key: str, headers: Optional[dict]
                         cached_size = min(cached_size, total_size_for_cache)
                     except Exception:
                         pass
-                cache.set(cache_key, {
+                _set_cache_info(cache_key, {
                     'url': url,
                     'content_type': cached_content_type or 'video/mp4',
                     'size': cached_size,
@@ -783,7 +910,7 @@ def stream_with_continue_cache(url: str, cache_key: str, headers: Optional[dict]
                         with open(file_path, 'r+b') as f:
                             f.truncate(total_size)
                         cached_size = total_size
-                        cache.set(cache_key, {
+                        _set_cache_info(cache_key, {
                             'url': url,
                             'content_type': content_type,
                             'size': cached_size,
@@ -857,7 +984,7 @@ def stream_with_continue_cache(url: str, cache_key: str, headers: Optional[dict]
                             print(f'流式下载完成，总大小: {total_written} 字节')
                             
                             if can_append:
-                                cache.set(cache_key, {
+                                _set_cache_info(cache_key, {
                                     'url': url,
                                     'content_type': content_type,
                                     'size': total_written,
@@ -898,7 +1025,7 @@ def stream_with_continue_cache(url: str, cache_key: str, headers: Optional[dict]
                 print(f'流式下载完成，总大小: {total_written} 字节')
                 
                 if can_append:
-                    cache.set(cache_key, {
+                    _set_cache_info(cache_key, {
                         'url': url,
                         'content_type': content_type,
                         'size': total_written,

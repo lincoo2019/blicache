@@ -55,7 +55,14 @@ def extract_bilibili_video_id(url: str, cookie: Optional[str] = None, retry_coun
                 
                 if aid and cid:
                     print(f'成功提取视频ID: aid={aid}, cid={cid}, bvid={video_data.get("bvid")}')
-                    return {'aid': str(aid), 'cid': str(cid), 'bvid': video_data.get('bvid')}
+                    return {
+                        'aid': str(aid),
+                        'cid': str(cid),
+                        'bvid': video_data.get('bvid'),
+                        'title': video_data.get('title'),
+                        'duration': str(video_data.get('duration')) if video_data.get('duration') is not None else None,
+                        'pic': video_data.get('pic'),
+                    }
                 else:
                     print(f'API返回数据缺少aid或cid: aid={aid}, cid={cid}')
             else:
