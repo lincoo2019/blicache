@@ -88,17 +88,21 @@ def get_bilibili_video_url(url: str, cookie: Optional[str] = None, qn: Optional[
         try:
             cached_sessdata = cache.get('bilibili_sessdata')
             effective_cookie = cookie or cached_sessdata
+            cookie_header = None
+            if effective_cookie:
+                effective_cookie_str = str(effective_cookie)
+                cookie_header = effective_cookie_str if effective_cookie_str.startswith('SESSDATA=') else f'SESSDATA={effective_cookie_str}'
             
-            print(f'尝试 {attempt + 1}/{retry_count}: 使用Cookie={bool(effective_cookie)}')
+            print(f'尝试 {attempt + 1}/{retry_count}: 使用Cookie={bool(cookie_header)}')
             
-            video_id = extract_bilibili_video_id(url, effective_cookie)
+            video_id = extract_bilibili_video_id(url, cookie_header)
             if not video_id or not video_id.get('aid') or not video_id.get('cid'):
                 print(f'无法提取Bilibili视频ID (尝试 {attempt + 1}/{retry_count})')
                 if attempt < retry_count - 1:
                     continue
                 return None
             
-            print(f'获取Bilibili视频: aid={video_id["aid"]}, cid={video_id["cid"]}, qn={qn or "default"}, hasCookie={bool(effective_cookie)}')
+            print(f'获取Bilibili视频: aid={video_id["aid"]}, cid={video_id["cid"]}, qn={qn or "default"}, hasCookie={bool(cookie_header)}')
             
             quality = qn or '127'
             api_url = f'https://api.bilibili.com/x/player/playurl?qn={quality}&otype=json&fourk=1&fnver=0&fnval=4048&avid={video_id["aid"]}&cid={video_id["cid"]}'
@@ -111,8 +115,8 @@ def get_bilibili_video_url(url: str, cookie: Optional[str] = None, qn: Optional[
                 'Origin': 'https://www.bilibili.com'
             }
             
-            if effective_cookie:
-                headers['Cookie'] = f'SESSDATA={effective_cookie}'
+            if cookie_header:
+                headers['Cookie'] = cookie_header
             
             response = requests.get(api_url, headers=headers, timeout=15)
             print(f'播放URL API响应状态码: {response.status_code}')
@@ -138,14 +142,14 @@ def get_bilibili_video_url(url: str, cookie: Optional[str] = None, qn: Optional[
                 print(f'检测到DASH格式: video_streams={len(video_streams)}, audio_streams={len(audio_streams)}')
                 
                 if video_streams:
-                    video_info = video_streams[0]
+                    best = get_best_bilibili_streams(video_streams, audio_streams, allow_av1=False)
+                    video_info = best.get('video') or video_streams[0]
                     video_url = video_info.get('baseUrl') or video_info.get('base_url')
                     print(f'获取到DASH视频URL: {video_url[:100]}...')
                     
                     audio_url = None
-                    audio_info = None
-                    if audio_streams:
-                        audio_info = audio_streams[0]
+                    audio_info = best.get('audio')
+                    if audio_info:
                         audio_url = audio_info.get('baseUrl') or audio_info.get('base_url')
                         print(f'获取到DASH音频URL: {audio_url[:100]}...')
                     
@@ -155,7 +159,7 @@ def get_bilibili_video_url(url: str, cookie: Optional[str] = None, qn: Optional[
                         'videoUrl': video_url,
                         'audioUrl': audio_url,
                         'videoInfo': video_info,
-                        'audioInfo': audio_streams[0] if audio_streams else None
+                        'audioInfo': audio_info
                     }
             
             if play_data.get('durl') and len(play_data['durl']) > 0:
@@ -195,35 +199,74 @@ def get_bilibili_video_url(url: str, cookie: Optional[str] = None, qn: Optional[
     print(f'获取Bilibili视频URL失败，已重试 {retry_count} 次')
     return None
 
-def get_best_bilibili_streams(video_streams: list, audio_streams: list) -> dict:
-    """
-    获取最高规格的视频和音频流
-    
-    Args:
-        video_streams: 视频流列表
-        audio_streams: 音频流列表
-    
-    Returns:
-        包含最佳视频和音频流信息的字典
-    """
+def get_best_bilibili_streams(video_streams: list, audio_streams: list, allow_av1: bool = False) -> dict:
     best_video = None
     best_audio = None
-    
-    if video_streams:
-        # 按 bandwidth 降序排序，选择最高码率
-        sorted_videos = sorted(video_streams, key=lambda x: x.get('bandwidth', 0), reverse=True)
-        best_video = sorted_videos[0]
-        print(f'选择最佳视频流: {best_video.get("width")}x{best_video.get("height")}, '
-              f'codec={best_video.get("codecs")}, bandwidth={best_video.get("bandwidth")}')
-    
-    if audio_streams:
-        # 按 bandwidth 降序排序，选择最高码率
-        sorted_audios = sorted(audio_streams, key=lambda x: x.get('bandwidth', 0), reverse=True)
-        best_audio = sorted_audios[0]
-        print(f'选择最佳音频流: codec={best_audio.get("codecs")}, bandwidth={best_audio.get("bandwidth")}')
-    
-    return {
-        'video': best_video,
-        'audio': best_audio
-    }
 
+    def area(item: dict) -> int:
+        w = item.get('width') or 0
+        h = item.get('height') or 0
+        try:
+            return int(w) * int(h)
+        except Exception:
+            return 0
+
+    def parse_fps(item: dict) -> float:
+        v = item.get('frame_rate') or item.get('fps') or 0
+        if isinstance(v, (int, float)):
+            return float(v)
+        if isinstance(v, str):
+            if '/' in v:
+                parts = v.split('/', 1)
+                try:
+                    return float(parts[0]) / float(parts[1])
+                except Exception:
+                    return 0.0
+            try:
+                return float(v)
+            except Exception:
+                return 0.0
+        return 0.0
+
+    def codec_rank(item: dict) -> int:
+        codecid = item.get('codecid')
+        if codecid == 12:
+            return 30
+        if codecid == 7:
+            return 20
+        if codecid == 13:
+            return 10 if allow_av1 else -100
+        return 0
+
+    if video_streams:
+        candidates = list(video_streams)
+        if not allow_av1:
+            non_av1 = [v for v in candidates if v.get('codecid') != 13]
+            if non_av1:
+                candidates = non_av1
+
+        max_area = 0
+        for v in candidates:
+            max_area = max(max_area, area(v))
+
+        top = [v for v in candidates if area(v) == max_area] if max_area else candidates
+
+        best_video = sorted(
+            top,
+            key=lambda x: (codec_rank(x), parse_fps(x), x.get('bandwidth', 0)),
+            reverse=True
+        )[0]
+        print(
+            f'选择最佳视频流: {best_video.get("width")}x{best_video.get("height")}, '
+            f'codecid={best_video.get("codecid")}, codec={best_video.get("codecs")}, '
+            f'bandwidth={best_video.get("bandwidth")}'
+        )
+
+    if audio_streams:
+        best_audio = sorted(audio_streams, key=lambda x: x.get('bandwidth', 0), reverse=True)[0]
+        print(
+            f'选择最佳音频流: codecid={best_audio.get("codecid")}, codec={best_audio.get("codecs")}, '
+            f'bandwidth={best_audio.get("bandwidth")}'
+        )
+
+    return {'video': best_video, 'audio': best_audio}
