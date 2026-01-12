@@ -44,8 +44,10 @@ def _set_cache_info(cache_key: str, updates: dict) -> None:
         merged = dict(existing)
         merged.update(updates)
         cache.set(cache_key, merged)
+        FileCache.write_meta(cache_key, merged)
     else:
         cache.set(cache_key, updates)
+        FileCache.write_meta(cache_key, updates)
 
 def get_bilibili_headers(cookie: Optional[str] = None) -> dict:
     """获取 Bilibili 请求头"""
@@ -107,7 +109,7 @@ def stream_cached_video(cache_key: str, url: str, headers: Optional[dict] = None
         except Exception:
             total_size = None
     
-    cache_info = cache.get(cache_key)
+    cache_info = cache.get(cache_key) or FileCache.read_meta(cache_key)
     cached_content_type = None
     if cache_info and isinstance(cache_info, dict):
         cached_content_type = cache_info.get('content_type')
@@ -554,7 +556,7 @@ def get_cache_status(cache_key: str, expected_size: Optional[int] = None) -> dic
             'progress': 0
         }
     
-    cache_info = cache.get(cache_key)
+    cache_info = cache.get(cache_key) or FileCache.read_meta(cache_key)
     total_size = expected_size
     if total_size is None and cache_info and isinstance(cache_info, dict):
         total_size = cache_info.get('total_size') or cache_info.get('expected_size')

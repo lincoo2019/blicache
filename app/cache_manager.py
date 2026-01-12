@@ -79,10 +79,37 @@ class FileCache:
     @staticmethod
     def get_file_path(cache_key: str) -> str:
         return os.path.join(config.CACHE_DIR, cache_key)
+
+    @staticmethod
+    def get_meta_path(cache_key: str) -> str:
+        return os.path.join(config.CACHE_DIR, f'.meta_{cache_key}.json')
     
     @staticmethod
     def exists(cache_key: str) -> bool:
         return os.path.exists(FileCache.get_file_path(cache_key))
+
+    @staticmethod
+    def read_meta(cache_key: str) -> Optional[dict]:
+        meta_path = FileCache.get_meta_path(cache_key)
+        if not os.path.exists(meta_path):
+            return None
+        try:
+            with open(meta_path, 'r', encoding='utf-8') as f:
+                data = json.load(f)
+            return data if isinstance(data, dict) else None
+        except Exception:
+            return None
+
+    @staticmethod
+    def write_meta(cache_key: str, meta: dict) -> None:
+        if not isinstance(meta, dict):
+            return
+        meta_path = FileCache.get_meta_path(cache_key)
+        try:
+            with open(meta_path, 'w', encoding='utf-8') as f:
+                json.dump(meta, f, ensure_ascii=False)
+        except Exception:
+            return
     
     @staticmethod
     def read(cache_key: str, chunk_size: int = 8192):
@@ -114,10 +141,16 @@ class FileCache:
     @staticmethod
     def delete(cache_key: str) -> bool:
         file_path = FileCache.get_file_path(cache_key)
+        meta_path = FileCache.get_meta_path(cache_key)
         if os.path.exists(file_path):
             os.remove(file_path)
+        if os.path.exists(meta_path):
+            try:
+                os.remove(meta_path)
+            except Exception:
+                pass
             return True
-        return False
+        return os.path.exists(meta_path) is False
     
     @staticmethod
     def clear() -> None:

@@ -646,15 +646,27 @@ def api_cache_stream():
     if not cache_key:
         return jsonify({'success': False, 'error': '缺少cacheKey参数'}), 400
 
-    file_path = FileCache.get_file_path(cache_key)
-    if not os.path.exists(file_path):
-        return jsonify({'success': False, 'error': '缓存文件不存在'}), 404
-
     cache_info = cache.get(cache_key)
     url = None
     if cache_info and isinstance(cache_info, dict):
         url = cache_info.get('url')
-    return stream_cached_video(cache_key, url or '')
+    if url:
+        sessdata = cache.get('bilibili_sessdata')
+        headers = None
+        if '_video_' in cache_key or '_audio_' in cache_key:
+            headers = {
+                'Referer': 'https://www.bilibili.com',
+                'Origin': 'https://www.bilibili.com',
+                'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
+            }
+            if sessdata:
+                headers['Cookie'] = f'SESSDATA={sessdata}'
+        return stream_with_continue_cache(url, cache_key, headers)
+
+    file_path = FileCache.get_file_path(cache_key)
+    if not os.path.exists(file_path):
+        return jsonify({'success': False, 'error': '缓存文件不存在'}), 404
+    return stream_cached_video(cache_key, '')
 
 @app.route('/api/cache/list', methods=['GET'])
 def api_cache_list():
@@ -769,6 +781,10 @@ def api_cache_list():
             title = cache_info.get('title')
             thumbnail = cache_info.get('thumbnail') or cache_info.get('pic')
         status = get_cache_status(cache_key, expected_size)
+        stream_url = f"{dynamic_api_base}/api/cache/stream?cacheKey={cache_key}"
+        if url:
+            from urllib.parse import quote
+            stream_url = f"{dynamic_api_base}/api/bilibili/stream-proxy?type=video&cacheKey={cache_key}&url={quote(url, safe='')}"
         items.append({
             'id': cache_key,
             'title': title,
@@ -776,7 +792,7 @@ def api_cache_list():
             'video': {
                 'cacheKey': cache_key,
                 'url': url,
-                'streamUrl': f"{dynamic_api_base}/api/cache/stream?cacheKey={cache_key}",
+                'streamUrl': stream_url,
                 'status': status.get('status'),
                 'progress': status.get('progress'),
                 'cachedSize': status.get('cached_size'),
