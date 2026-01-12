@@ -81,7 +81,7 @@ def extract_bilibili_video_id(url: str, cookie: Optional[str] = None, retry_coun
     print(f'提取Bilibili视频ID失败，已重试 {retry_count} 次')
     return None
 
-def get_bilibili_video_url(url: str, cookie: Optional[str] = None, qn: Optional[str] = None, retry_count: int = 3) -> Optional[Dict[str, Any]]:
+def get_bilibili_video_url(url: str, cookie: Optional[str] = None, qn: Optional[str] = None, retry_count: int = 3, prefer_hevc: bool = True) -> Optional[Dict[str, Any]]:
     print(f'开始获取Bilibili视频URL: URL={url}, qn={qn or "default"}, hasCookie={bool(cookie)}')
     
     for attempt in range(retry_count):
@@ -104,76 +104,135 @@ def get_bilibili_video_url(url: str, cookie: Optional[str] = None, qn: Optional[
             
             print(f'获取Bilibili视频: aid={video_id["aid"]}, cid={video_id["cid"]}, qn={qn or "default"}, hasCookie={bool(cookie_header)}')
             
-            quality = qn or '127'
-            api_url = f'https://api.bilibili.com/x/player/playurl?qn={quality}&otype=json&fourk=1&fnver=0&fnval=4048&avid={video_id["aid"]}&cid={video_id["cid"]}'
-            
-            print(f'请求播放URL API: {api_url}')
-            
             headers = {
                 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
                 'Referer': 'https://www.bilibili.com',
-                'Origin': 'https://www.bilibili.com'
+                'Origin': 'https://www.bilibili.com',
+                'Accept': 'application/json, text/plain, */*'
             }
             
             if cookie_header:
                 headers['Cookie'] = cookie_header
-            
-            response = requests.get(api_url, headers=headers, timeout=15)
-            print(f'播放URL API响应状态码: {response.status_code}')
-            
-            response.raise_for_status()
-            data = response.json()
-            
-            print(f'播放URL API响应数据: code={data.get("code")}, message={data.get("message")}')
-            
-            if not data.get('data'):
-                print(f'Bilibili API返回数据无效 (尝试 {attempt + 1}/{retry_count}): {data}')
-                if attempt < retry_count - 1:
-                    continue
+
+            def pick_url(stream: Dict[str, Any]) -> Optional[str]:
+                direct = stream.get('baseUrl') or stream.get('base_url') or stream.get('url')
+                if direct:
+                    return direct
+                backups = (
+                    stream.get('backupUrl')
+                    or stream.get('backup_url')
+                    or stream.get('backup_urls')
+                    or stream.get('backup')
+                )
+                if isinstance(backups, list) and backups:
+                    return backups[0]
                 return None
-            
-            play_data = data.get('data', {})
-            
-            if play_data.get('dash') and play_data['dash'].get('video'):
-                dash_data = play_data['dash']
-                video_streams = dash_data.get('video', [])
-                audio_streams = dash_data.get('audio', [])
-                
-                print(f'检测到DASH格式: video_streams={len(video_streams)}, audio_streams={len(audio_streams)}')
-                
-                if video_streams:
-                    best = get_best_bilibili_streams(video_streams, audio_streams, allow_av1=False)
-                    video_info = best.get('video') or video_streams[0]
-                    video_url = video_info.get('baseUrl') or video_info.get('base_url')
-                    print(f'获取到DASH视频URL: {video_url[:100]}...')
-                    
-                    audio_url = None
-                    audio_info = best.get('audio')
-                    if audio_info:
-                        audio_url = audio_info.get('baseUrl') or audio_info.get('base_url')
-                        print(f'获取到DASH音频URL: {audio_url[:100]}...')
-                    
-                    print(f'成功获取DASH视频信息')
-                    return {
-                        'type': 'dash',
-                        'videoUrl': video_url,
-                        'audioUrl': audio_url,
-                        'videoInfo': video_info,
-                        'audioInfo': audio_info
-                    }
-            
-            if play_data.get('durl') and len(play_data['durl']) > 0:
-                video_url = play_data['durl'][0]['url']
-                print(f'获取到DURL视频URL: {video_url[:100]}...')
-                print(f'成功获取DURL视频信息')
-                return {
-                    'type': 'durl',
-                    'videoUrl': video_url,
-                    'audioUrl': None,
-                    'videoInfo': None,
-                    'audioInfo': None
+
+            def build_playurl_variants(primary_qn: str) -> list:
+                fallbacks = ['127', '120', '116', '112', '80', '64', '32', '16']
+                qualities = [primary_qn] + [q for q in fallbacks if q != primary_qn]
+                variants = [
+                    {'qn': primary_qn, 'fnval': '4048', 'fourk': '1'},
+                    {'qn': primary_qn, 'fnval': '16', 'fourk': '1'},
+                    {'qn': primary_qn, 'fnval': '0', 'fourk': '0'},
+                ]
+                for q in qualities[1:4]:
+                    variants.append({'qn': q, 'fnval': '16', 'fourk': '1'})
+                return variants
+
+            quality = qn or '127'
+            for variant in build_playurl_variants(quality):
+                params = {
+                    'qn': variant['qn'],
+                    'otype': 'json',
+                    'fourk': variant['fourk'],
+                    'fnver': '0',
+                    'fnval': variant['fnval'],
+                    'cid': video_id['cid']
                 }
-            
+                if video_id.get('bvid'):
+                    params['bvid'] = video_id['bvid']
+                else:
+                    params['avid'] = video_id['aid']
+
+                print(f'请求播放URL API: qn={params["qn"]}, fnval={params["fnval"]}, fourk={params["fourk"]}')
+
+                response = requests.get('https://api.bilibili.com/x/player/playurl', params=params, headers=headers, timeout=15)
+                print(f'播放URL API响应状态码: {response.status_code}')
+
+                response.raise_for_status()
+                data = response.json()
+
+                print(f'播放URL API响应数据: code={data.get("code")}, message={data.get("message")}')
+
+                if data.get('code') != 0 or not data.get('data'):
+                    continue
+
+                play_data = data.get('data', {})
+
+                if play_data.get('dash') and play_data['dash'].get('video'):
+                    dash_data = play_data['dash']
+                    video_streams = dash_data.get('video', [])
+                    audio_streams = dash_data.get('audio', [])
+
+                    print(f'检测到DASH格式: video_streams={len(video_streams)}, audio_streams={len(audio_streams)}')
+
+                    if video_streams:
+                        best = get_best_bilibili_streams(video_streams, audio_streams, allow_av1=False, prefer_hevc=prefer_hevc)
+                        video_info = best.get('video')
+                        video_url = pick_url(video_info) if video_info else None
+                        if not video_url:
+                            for v in video_streams:
+                                video_url = pick_url(v)
+                                if video_url:
+                                    video_info = v
+                                    break
+
+                        if video_url:
+                            print(f'获取到DASH视频URL: {video_url[:100]}...')
+
+                            audio_url = None
+                            audio_info = best.get('audio')
+                            if audio_info:
+                                audio_url = pick_url(audio_info)
+                            if not audio_url and audio_streams:
+                                for a in audio_streams:
+                                    audio_url = pick_url(a)
+                                    if audio_url:
+                                        audio_info = a
+                                        break
+
+                            if audio_url:
+                                print(f'获取到DASH音频URL: {audio_url[:100]}...')
+
+                            print('成功获取DASH视频信息')
+                            return {
+                                'type': 'dash',
+                                'videoUrl': video_url,
+                                'audioUrl': audio_url,
+                                'videoInfo': video_info,
+                                'audioInfo': audio_info
+                            }
+
+                if play_data.get('durl') and len(play_data['durl']) > 0:
+                    entry = play_data['durl'][0]
+                    video_url = entry.get('url')
+                    if not video_url:
+                        backups = entry.get('backup_url') or entry.get('backupUrl')
+                        if isinstance(backups, list) and backups:
+                            video_url = backups[0]
+
+                    if video_url:
+                        print(f'获取到DURL视频URL: {video_url[:100]}...')
+                        print('成功获取DURL视频信息')
+                        return {
+                            'type': 'durl',
+                            'videoUrl': video_url,
+                            'audioUrl': None,
+                            'videoInfo': None,
+                            'audioInfo': None
+                        }
+
             print(f'未找到Bilibili视频URL (尝试 {attempt + 1}/{retry_count})')
             if attempt < retry_count - 1:
                 continue
@@ -199,7 +258,7 @@ def get_bilibili_video_url(url: str, cookie: Optional[str] = None, qn: Optional[
     print(f'获取Bilibili视频URL失败，已重试 {retry_count} 次')
     return None
 
-def get_best_bilibili_streams(video_streams: list, audio_streams: list, allow_av1: bool = False) -> dict:
+def get_best_bilibili_streams(video_streams: list, audio_streams: list, allow_av1: bool = False, prefer_hevc: bool = True) -> dict:
     best_video = None
     best_audio = None
 
@@ -230,10 +289,16 @@ def get_best_bilibili_streams(video_streams: list, audio_streams: list, allow_av
 
     def codec_rank(item: dict) -> int:
         codecid = item.get('codecid')
-        if codecid == 12:
-            return 30
-        if codecid == 7:
-            return 20
+        if prefer_hevc:
+            if codecid == 12:
+                return 30
+            if codecid == 7:
+                return 20
+        else:
+            if codecid == 7:
+                return 30
+            if codecid == 12:
+                return 20
         if codecid == 13:
             return 10 if allow_av1 else -100
         return 0
