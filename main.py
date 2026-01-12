@@ -7,8 +7,8 @@ import hashlib
 sys.path.insert(0, os.path.dirname(__file__))
 
 from app.cache_manager import cache, FileCache
-from app.video_proxy import proxy_and_cache_video, preload_video, stream_cached_video
-from app.bilibili import extract_bilibili_video_id, get_bilibili_video_url
+from app.video_proxy import proxy_and_cache_video, preload_video, stream_cached_video, get_cache_status, stream_with_continue_cache
+from app.bilibili import extract_bilibili_video_id, get_bilibili_video_url, get_best_bilibili_streams
 from app.coursera import get_coursera_video_info, get_coursera_video_url
 from app.youtube import get_youtube_video_info, get_youtube_video_url
 from app.auth import init_auth, register_bilibili_routes, register_coursera_routes, register_youtube_routes
@@ -772,6 +772,179 @@ def api_bilibili_logout():
     except Exception as e:
         print(f'Bilibili登出失败: {str(e)}')
         return jsonify({'success': False, 'error': f'Bilibili登出失败: {str(e)}'})
+
+@app.route('/api/bilibili/stream', methods=['GET'])
+def api_bilibili_stream():
+    """
+    统一的 Bilibili 视频流 API
+    
+    参数:
+    - url: Bilibili 视频链接
+    - qn: 画质参数 (可选，默认 127 最高画质)
+    
+    返回:
+    - success: 是否成功
+    - type: 流类型 (dash/durl)
+    - videoUrl: 视频代理URL
+    - audioUrl: 音频代理URL
+    - videoCacheStatus: 视频缓存状态 (hit/partial/miss)
+    - audioCacheStatus: 音频缓存状态
+    - videoCacheProgress: 视频缓存进度 (0-100)
+    - audioCacheProgress: 音频缓存进度
+    - videoInfo: 视频流信息 (分辨率、码率等)
+    - audioInfo: 音频流信息 (码率等)
+    """
+    url = request.args.get('url')
+    qn = request.args.get('qn', '127')  # 默认最高画质
+    
+    if not url:
+        return jsonify({'error': '缺少URL参数'}), 400
+    
+    print(f'收到Bilibili流API请求: URL={url}, qn={qn}')
+    
+    try:
+        # 获取SESSDATA
+        sessdata = cache.get('bilibili_sessdata')
+        cookie = f'SESSDATA={sessdata}' if sessdata else None
+        
+        # 提取视频ID
+        video_id = extract_bilibili_video_id(url, cookie, retry_count=3)
+        if not video_id or not video_id.get('aid') or not video_id.get('cid'):
+            print(f'无法提取Bilibili视频ID: {url}')
+            return jsonify({'error': '无法提取Bilibili视频ID'}), 400
+        
+        # 获取视频流信息
+        video_data = get_bilibili_video_url(url, sessdata, qn, retry_count=3)
+        if not video_data:
+            print(f'无法获取Bilibili视频信息: {url}')
+            return jsonify({'error': '无法获取Bilibili视频信息'}), 400
+        
+        print(f'获取Bilibili视频信息: type={video_data.get("type")}')
+        
+        # 获取动态API基址
+        protocol = request.scheme
+        host = request.host
+        dynamic_api_base = f'{protocol}://{host}'
+        
+        # 选择最佳视频和音频流
+        if video_data.get('type') == 'dash':
+            # 获取所有流信息用于选择最佳流
+            video_info = video_data.get('videoInfo')
+            audio_info = video_data.get('audioInfo')
+            
+            # 生成缓存键 - 基于视频规格
+            if video_info:
+                v_info = video_info
+                video_spec = f"{v_info.get('width', 0)}x{v_info.get('height', 0)}_{v_info.get('codecid', 0)}_{round(v_info.get('bandwidth', 0) / 1000)}kbps"
+                video_cache_key = f"{video_id['aid']}_{video_id['cid']}_video_{video_spec}"
+            else:
+                video_cache_key = f"{video_id['aid']}_{video_id['cid']}_video_{qn}"
+            
+            if audio_info:
+                a_info = audio_info
+                audio_spec = f"{a_info.get('codecid', 0)}_{round(a_info.get('bandwidth', 0) / 1000)}kbps"
+                audio_cache_key = f"{video_id['aid']}_{video_id['cid']}_audio_{audio_spec}"
+            else:
+                audio_cache_key = f"{video_id['aid']}_{video_id['cid']}_audio_default"
+            
+            # 获取缓存状态
+            video_expected_size = video_info.get('size') if video_info else None
+            audio_expected_size = audio_info.get('size') if audio_info else None
+            
+            video_cache_info = get_cache_status(video_cache_key, video_expected_size)
+            audio_cache_info = get_cache_status(audio_cache_key, audio_expected_size)
+            
+            print(f'视频缓存状态: {video_cache_info}')
+            print(f'音频缓存状态: {audio_cache_info}')
+            
+            # 构建代理URL
+            from urllib.parse import quote
+            proxy_video_url = f"{dynamic_api_base}/api/bilibili/stream-proxy?type=video&cacheKey={video_cache_key}&url={quote(video_data['videoUrl'], safe='')}" if video_data.get('videoUrl') else None
+            proxy_audio_url = f"{dynamic_api_base}/api/bilibili/stream-proxy?type=audio&cacheKey={audio_cache_key}&url={quote(video_data['audioUrl'], safe='')}" if video_data.get('audioUrl') else None
+            
+            return jsonify({
+                'success': True,
+                'type': 'dash',
+                'bvid': video_id.get('bvid', ''),
+                'aid': video_id.get('aid', ''),
+                'cid': video_id.get('cid', ''),
+                'videoUrl': proxy_video_url,
+                'audioUrl': proxy_audio_url,
+                'videoCacheStatus': video_cache_info['status'],
+                'audioCacheStatus': audio_cache_info['status'],
+                'videoCacheProgress': video_cache_info['progress'],
+                'audioCacheProgress': audio_cache_info['progress'],
+                'videoCachedSize': video_cache_info['cached_size'],
+                'audioCachedSize': audio_cache_info['cached_size'],
+                'videoInfo': video_info,
+                'audioInfo': audio_info
+            })
+        else:
+            # DURL 格式 (无单独音频)
+            video_cache_key = f"{video_id['aid']}_{video_id['cid']}_video_{qn}"
+            video_cache_info = get_cache_status(video_cache_key)
+            
+            from urllib.parse import quote
+            proxy_video_url = f"{dynamic_api_base}/api/bilibili/stream-proxy?type=video&cacheKey={video_cache_key}&url={quote(video_data['videoUrl'], safe='')}" if video_data.get('videoUrl') else None
+            
+            return jsonify({
+                'success': True,
+                'type': 'durl',
+                'bvid': video_id.get('bvid', ''),
+                'aid': video_id.get('aid', ''),
+                'cid': video_id.get('cid', ''),
+                'videoUrl': proxy_video_url,
+                'audioUrl': None,
+                'videoCacheStatus': video_cache_info['status'],
+                'audioCacheStatus': None,
+                'videoCacheProgress': video_cache_info['progress'],
+                'audioCacheProgress': None,
+                'videoCachedSize': video_cache_info['cached_size'],
+                'audioCachedSize': None,
+                'videoInfo': video_data.get('videoInfo'),
+                'audioInfo': None
+            })
+    except Exception as e:
+        print(f'获取Bilibili流信息失败: {str(e)}')
+        import traceback
+        traceback.print_exc()
+        return jsonify({'error': f'获取Bilibili流信息失败: {str(e)}'}), 500
+
+@app.route('/api/bilibili/stream-proxy', methods=['GET'])
+def api_bilibili_stream_proxy():
+    """
+    Bilibili 流代理端点，支持边播放边缓存，命中缓存，继续缓存
+    """
+    url = request.args.get('url')
+    cache_key = request.args.get('cacheKey')
+    stream_type = request.args.get('type', 'video')  # video 或 audio
+    
+    if not url:
+        return jsonify({'error': '缺少URL参数'}), 400
+    
+    effective_cache_key = cache_key or f'bilibili_{stream_type}_{safe_base64(url)}'
+    
+    # 获取保存的 SESSDATA
+    sessdata = cache.get('bilibili_sessdata')
+    
+    try:
+        print(f'Bilibili流代理: type={stream_type}, cacheKey={effective_cache_key}')
+        
+        headers = {
+            'Referer': 'https://www.bilibili.com',
+            'Origin': 'https://www.bilibili.com',
+            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
+        }
+        if sessdata:
+            headers['Cookie'] = f'SESSDATA={sessdata}'
+        
+        # 使用支持断点续传的流式代理
+        return stream_with_continue_cache(url, effective_cache_key, headers)
+    except Exception as e:
+        print(f'Bilibili流代理失败: {str(e)}')
+        import traceback
+        traceback.print_exc()
+        return jsonify({'error': f'Bilibili流代理失败: {str(e)}'}), 500
 
 @app.route('/api/coursera/setCookie', methods=['POST'])
 def api_coursera_set_cookie():

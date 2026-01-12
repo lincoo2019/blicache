@@ -242,3 +242,208 @@ def preload_video(url: str, cache_key: str, headers: Optional[dict] = None, prel
         if os.path.exists(file_path):
             os.remove(file_path)
         raise Exception(f'预加载视频失败: {str(e)}')
+
+def get_cache_status(cache_key: str, expected_size: Optional[int] = None) -> dict:
+    """
+    获取缓存状态
+    
+    Args:
+        cache_key: 缓存键
+        expected_size: 期望的完整文件大小
+    
+    Returns:
+        包含缓存状态信息的字典:
+        - status: 'hit' | 'partial' | 'miss'
+        - cached_size: 已缓存大小（字节）
+        - progress: 缓存进度 (0-100)
+    """
+    file_path = FileCache.get_file_path(cache_key)
+    
+    if not os.path.exists(file_path):
+        return {
+            'status': 'miss',
+            'cached_size': 0,
+            'progress': 0
+        }
+    
+    cached_size = os.path.getsize(file_path)
+    
+    if cached_size == 0:
+        return {
+            'status': 'miss',
+            'cached_size': 0,
+            'progress': 0
+        }
+    
+    # 如果没有期望大小，检查内存缓存中是否有完成标记
+    cache_info = cache.get(cache_key)
+    if cache_info and not cache_info.get('preloaded'):
+        # 如果有缓存信息且不是预加载的，认为已完成
+        return {
+            'status': 'hit',
+            'cached_size': cached_size,
+            'progress': 100
+        }
+    
+    if expected_size:
+        if cached_size >= expected_size:
+            return {
+                'status': 'hit',
+                'cached_size': cached_size,
+                'progress': 100
+            }
+        else:
+            progress = round((cached_size / expected_size) * 100, 2)
+            return {
+                'status': 'partial',
+                'cached_size': cached_size,
+                'progress': progress
+            }
+    
+    # 没有期望大小且是预加载的，认为是部分缓存
+    return {
+        'status': 'partial',
+        'cached_size': cached_size,
+        'progress': 0  # 无法计算进度
+    }
+
+def stream_with_continue_cache(url: str, cache_key: str, headers: Optional[dict] = None) -> Response:
+    """
+    流式传输视频，同时继续下载未完成的缓存
+    
+    如果缓存文件已存在但不完整，从断点继续下载
+    如果缓存文件已完成，直接从缓存返回
+    如果缓存文件不存在，边下载边缓存并返回
+    """
+    file_path = FileCache.get_file_path(cache_key)
+    
+    default_headers = {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+        'Accept': '*/*',
+        'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+    }
+    if headers:
+        default_headers.update(headers)
+    
+    # 检查缓存状态
+    cache_info = cache.get(cache_key)
+    
+    # 如果缓存已完成，直接从缓存返回
+    if cache_info and not cache_info.get('preloaded') and os.path.exists(file_path):
+        print(f'缓存完全命中: {cache_key}')
+        return stream_cached_video(cache_key, url)
+    
+    # 检查部分缓存
+    cached_size = 0
+    if os.path.exists(file_path):
+        cached_size = os.path.getsize(file_path)
+        print(f'发现部分缓存: {cache_key}, 已缓存 {cached_size} 字节')
+    
+    # 处理客户端 Range 请求
+    range_header = request.headers.get('Range')
+    
+    if range_header:
+        # 解析客户端请求的范围
+        import re
+        match = re.search(r'bytes=(\d+)-(\d*)', range_header)
+        if match:
+            start = int(match.group(1))
+            end = int(match.group(2)) if match.group(2) else None
+            
+            # 如果请求的开始位置在已缓存范围内
+            if start < cached_size:
+                # 可以从缓存返回这部分
+                print(f'Range 请求 {start}-{end}, 已缓存 {cached_size}, 从缓存返回')
+                return stream_cached_video(cache_key, url)
+    
+    # 需要继续下载
+    try:
+        # 如果有部分缓存，从断点继续
+        request_headers = default_headers.copy()
+        if cached_size > 0:
+            request_headers['Range'] = f'bytes={cached_size}-'
+            print(f'从断点继续下载: {cached_size}')
+        
+        response = session.get(url, headers=request_headers, stream=True, timeout=30, verify=False)
+        
+        if response.status_code == 416:
+            # Range 不满足，可能文件已完整
+            print(f'416 Range Not Satisfiable, 文件可能已完整')
+            if os.path.exists(file_path):
+                cache.set(cache_key, {
+                    'url': url,
+                    'content_type': 'video/mp4',
+                    'size': cached_size
+                })
+                return stream_cached_video(cache_key, url)
+        
+        if response.status_code not in [200, 206]:
+            error_msg = f'HTTP {response.status_code}'
+            print(f'下载失败: {error_msg}')
+            # 如果有部分缓存，仍然尝试返回
+            if os.path.exists(file_path) and cached_size > 0:
+                return stream_cached_video(cache_key, url)
+            return Response(error_msg, status=response.status_code, mimetype='text/plain')
+        
+        content_type = response.headers.get('Content-Type', 'video/mp4')
+        content_length = response.headers.get('Content-Length')
+        total_size = int(content_length) + cached_size if content_length else None
+        
+        print(f'开始流式下载: Content-Length={content_length}, 总大小={total_size}')
+        
+        def generate():
+            try:
+                nonlocal cached_size
+                
+                # 先返回已缓存的部分
+                if cached_size > 0:
+                    with open(file_path, 'rb') as f:
+                        while True:
+                            chunk = f.read(65536)
+                            if not chunk:
+                                break
+                            yield chunk
+                    print(f'已返回缓存部分: {cached_size} 字节')
+                
+                # 继续下载并追加到文件
+                total_written = cached_size
+                with open(file_path, 'ab') as f:
+                    for chunk in response.iter_content(chunk_size=65536):
+                        if chunk:
+                            f.write(chunk)
+                            total_written += len(chunk)
+                            yield chunk
+                
+                print(f'流式下载完成，总大小: {total_written} 字节')
+                
+                cache.set(cache_key, {
+                    'url': url,
+                    'content_type': content_type,
+                    'size': total_written
+                })
+                
+            except Exception as e:
+                print(f'流式下载失败: {str(e)}')
+        
+        response_headers = {
+            'Content-Type': content_type,
+            'Accept-Ranges': 'bytes',
+            'Cache-Control': 'public, max-age=3600'
+        }
+        if total_size:
+            response_headers['Content-Length'] = str(total_size)
+        
+        return Response(
+            generate(),
+            mimetype=content_type,
+            headers=response_headers
+        )
+        
+    except requests.RequestException as e:
+        error_msg = f'请求失败: {str(e)}'
+        print(f'流式下载失败: {error_msg}')
+        # 如果有部分缓存，仍然尝试返回
+        if os.path.exists(file_path) and cached_size > 0:
+            return stream_cached_video(cache_key, url)
+        return Response(error_msg, status=500, mimetype='text/plain')
+

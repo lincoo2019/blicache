@@ -194,3 +194,36 @@ def get_bilibili_video_url(url: str, cookie: Optional[str] = None, qn: Optional[
     
     print(f'获取Bilibili视频URL失败，已重试 {retry_count} 次')
     return None
+
+def get_best_bilibili_streams(video_streams: list, audio_streams: list) -> dict:
+    """
+    获取最高规格的视频和音频流
+    
+    Args:
+        video_streams: 视频流列表
+        audio_streams: 音频流列表
+    
+    Returns:
+        包含最佳视频和音频流信息的字典
+    """
+    best_video = None
+    best_audio = None
+    
+    if video_streams:
+        # 按 bandwidth 降序排序，选择最高码率
+        sorted_videos = sorted(video_streams, key=lambda x: x.get('bandwidth', 0), reverse=True)
+        best_video = sorted_videos[0]
+        print(f'选择最佳视频流: {best_video.get("width")}x{best_video.get("height")}, '
+              f'codec={best_video.get("codecs")}, bandwidth={best_video.get("bandwidth")}')
+    
+    if audio_streams:
+        # 按 bandwidth 降序排序，选择最高码率
+        sorted_audios = sorted(audio_streams, key=lambda x: x.get('bandwidth', 0), reverse=True)
+        best_audio = sorted_audios[0]
+        print(f'选择最佳音频流: codec={best_audio.get("codecs")}, bandwidth={best_audio.get("bandwidth")}')
+    
+    return {
+        'video': best_video,
+        'audio': best_audio
+    }
+
