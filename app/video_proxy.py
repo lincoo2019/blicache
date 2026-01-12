@@ -144,7 +144,7 @@ def stream_cached_video(cache_key: str, url: str, headers: Optional[dict] = None
                     f.seek(start)
                     remaining = length
                     while remaining > 0:
-                        chunk_size = min(65536, remaining)
+                        chunk_size = min(262144, remaining)  # 从64KB增加到256KB
                         chunk = f.read(chunk_size)
                         if not chunk:
                             break
@@ -160,14 +160,15 @@ def stream_cached_video(cache_key: str, url: str, headers: Optional[dict] = None
                     'Content-Length': str(length),
                     'Content-Range': f'bytes {start}-{end}/{total_file_size}',
                     'Accept-Ranges': 'bytes',
-                    'Cache-Control': 'public, max-age=3600'
+                    'Cache-Control': 'public, max-age=86400',  # 增加到24小时
+                    'X-Accel-Buffering': 'no'  # 禁用nginx缓冲
                 }
             )
     
     def generate():
         with open(file_path, 'rb') as f:
             while True:
-                chunk = f.read(65536)
+                chunk = f.read(262144)  # 从64KB增加到256KB
                 if not chunk:
                     break
                 yield chunk
@@ -179,7 +180,8 @@ def stream_cached_video(cache_key: str, url: str, headers: Optional[dict] = None
             'Content-Type': cached_content_type,
             'Content-Length': str(file_size),
             'Accept-Ranges': 'bytes',
-            'Cache-Control': 'public, max-age=3600'
+            'Cache-Control': 'public, max-age=86400',  # 增加到24小时
+            'X-Accel-Buffering': 'no'  # 禁用nginx缓冲
         }
     )
 
