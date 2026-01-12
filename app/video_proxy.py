@@ -7,6 +7,8 @@ from app.cache_manager import cache, FileCache
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 import urllib3
+from collections import defaultdict
+from threading import Lock
 
 # 禁用 SSL 警告
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
@@ -32,6 +34,9 @@ adapter = HTTPAdapter(
 session.mount("http://", adapter)
 session.mount("https://", adapter)
 session.verify = False  # 禁用 SSL 验证
+
+_file_write_locks = defaultdict(Lock)
+_download_state_locks = defaultdict(Lock)
 
 def get_bilibili_headers(cookie: Optional[str] = None) -> dict:
     """获取 Bilibili 请求头"""
@@ -73,8 +78,23 @@ def stream_cached_video(cache_key: str, url: str, headers: Optional[dict] = None
             total_size = cache_info['total_size']
             print(f'从缓存信息获取总文件大小: {total_size}')
     
-    # 使用 total_size 作为完整文件大小
-    # 如果仍然为 None，使用当前文件大小（表示缓存可能已完整）
+    # 验证 total_size 是否合理
+    # 如果 total_size 小于已缓存的大小，说明是错误的数据
+    if total_size is not None and total_size < file_size:
+        print(f'⚠️  检测到错误的total_size ({total_size} < {file_size})，将使用文件大小')
+        total_size = None
+    
+    cache_info = cache.get(cache_key)
+    cached_content_type = None
+    if cache_info and isinstance(cache_info, dict):
+        cached_content_type = cache_info.get('content_type')
+
+    if not cached_content_type:
+        if 'audio' in cache_key:
+            cached_content_type = 'audio/mp4'
+        else:
+            cached_content_type = 'video/mp4'
+
     total_file_size = total_size if total_size is not None else file_size
     
     # 处理 Range 请求
@@ -109,9 +129,9 @@ def stream_cached_video(cache_key: str, url: str, headers: Optional[dict] = None
             return Response(
                 generate_range(),
                 status=206,
-                mimetype='video/mp4',
+                mimetype=cached_content_type,
                 headers={
-                    'Content-Type': 'video/mp4',
+                    'Content-Type': cached_content_type,
                     'Content-Length': str(length),
                     'Content-Range': f'bytes {start}-{end}/{total_file_size}',
                     'Accept-Ranges': 'bytes',
@@ -129,14 +149,88 @@ def stream_cached_video(cache_key: str, url: str, headers: Optional[dict] = None
     
     return Response(
         generate(),
-        mimetype='video/mp4',
+        mimetype=cached_content_type,
         headers={
-            'Content-Type': 'video/mp4',
+            'Content-Type': cached_content_type,
             'Content-Length': str(file_size),
             'Accept-Ranges': 'bytes',
             'Cache-Control': 'public, max-age=3600'
         }
     )
+
+def _parse_range_header(range_header: str) -> tuple[Optional[int], Optional[int]]:
+    import re
+    match = re.search(r'bytes=(\d+)-(\d*)', range_header)
+    if not match:
+        return None, None
+    start = int(match.group(1))
+    end = int(match.group(2)) if match.group(2) else None
+    return start, end
+
+def _extract_total_size_from_content_range(content_range: Optional[str]) -> Optional[int]:
+    if not content_range:
+        return None
+    import re
+    match = re.search(r'/(\d+)$', content_range)
+    if not match:
+        return None
+    try:
+        return int(match.group(1))
+    except Exception:
+        return None
+
+def _get_total_size_via_head(url: str, headers: dict) -> Optional[int]:
+    try:
+        head_response = session.head(url, headers=headers, timeout=15, verify=False, allow_redirects=True)
+        if head_response.status_code >= 400:
+            return None
+        content_length = head_response.headers.get('Content-Length')
+        if not content_length:
+            return None
+        return int(content_length)
+    except Exception:
+        return None
+
+def _proxy_range_passthrough(url: str, headers: dict, range_header: str, fallback_content_type: Optional[str] = None) -> Response:
+    request_headers = headers.copy()
+    request_headers['Range'] = range_header
+    try:
+        upstream = session.get(url, headers=request_headers, stream=True, timeout=30, verify=False, allow_redirects=True)
+        if upstream.status_code not in [200, 206]:
+            return Response(f'HTTP {upstream.status_code}', status=upstream.status_code, mimetype='text/plain')
+
+        content_type = upstream.headers.get('Content-Type', 'application/octet-stream')
+        if fallback_content_type and (not content_type or content_type == 'application/octet-stream'):
+            content_type = fallback_content_type
+        response_headers = {
+            'Content-Type': content_type,
+            'Accept-Ranges': 'bytes',
+            'Cache-Control': 'public, max-age=3600'
+        }
+        if upstream.headers.get('Content-Range'):
+            response_headers['Content-Range'] = upstream.headers.get('Content-Range')
+        if upstream.headers.get('Content-Length'):
+            response_headers['Content-Length'] = upstream.headers.get('Content-Length')
+
+        def generate():
+            try:
+                for chunk in upstream.iter_content(chunk_size=65536):
+                    if chunk:
+                        yield chunk
+            finally:
+                try:
+                    upstream.close()
+                except Exception:
+                    pass
+
+        return Response(
+            generate(),
+            status=206 if upstream.status_code == 206 else 200,
+            mimetype=content_type,
+            headers=response_headers
+        )
+    except requests.RequestException as e:
+        return Response(f'请求失败: {str(e)}', status=500, mimetype='text/plain')
 
 def proxy_and_cache_video(url: str, cache_key: str, headers: Optional[dict] = None, preload_size: Optional[int] = None) -> Response:
     """代理视频流并缓存"""
@@ -293,36 +387,29 @@ def get_cache_status(cache_key: str, expected_size: Optional[int] = None) -> dic
             'progress': 0
         }
     
-    # 如果没有期望大小，检查内存缓存中是否有完成标记
     cache_info = cache.get(cache_key)
-    if cache_info and not cache_info.get('preloaded'):
-        # 如果有缓存信息且不是预加载的，认为已完成
-        return {
-            'status': 'hit',
-            'cached_size': cached_size,
-            'progress': 100
-        }
-    
-    if expected_size:
-        if cached_size >= expected_size:
+    total_size = expected_size
+    if total_size is None and cache_info and isinstance(cache_info, dict):
+        total_size = cache_info.get('total_size') or cache_info.get('expected_size')
+
+    if total_size:
+        if cached_size >= total_size:
             return {
                 'status': 'hit',
                 'cached_size': cached_size,
                 'progress': 100
             }
-        else:
-            progress = round((cached_size / expected_size) * 100, 2)
-            return {
-                'status': 'partial',
-                'cached_size': cached_size,
-                'progress': progress
-            }
-    
-    # 没有期望大小且是预加载的，认为是部分缓存
+        progress = round((cached_size / total_size) * 100, 2)
+        return {
+            'status': 'partial',
+            'cached_size': cached_size,
+            'progress': progress
+        }
+
     return {
         'status': 'partial',
         'cached_size': cached_size,
-        'progress': 0  # 无法计算进度
+        'progress': 0
     }
 
 def stream_with_continue_cache(url: str, cache_key: str, headers: Optional[dict] = None) -> Response:
@@ -360,10 +447,31 @@ def stream_with_continue_cache(url: str, cache_key: str, headers: Optional[dict]
             total_file_size = cache_info['total_size']
             print(f'从缓存信息获取总文件大小: {total_file_size}')
             
-            # 检查缓存是否完整
-            if cached_size >= total_file_size and not cache_info.get('preloaded'):
+            # 验证 total_size 是否合理
+            if total_file_size < cached_size:
+                print(f'⚠️  检测到错误的total_size ({total_file_size} < {cached_size})，需要重新获取')
+                total_file_size = None
+            elif cached_size >= total_file_size and not cache_info.get('preloaded'):
+                # 检查缓存是否完整
                 is_cache_complete = True
                 print(f'缓存已完整: {cached_size}/{total_file_size}')
+            elif cached_size > total_file_size:
+                try:
+                    lock = _file_write_locks[file_path]
+                    with lock:
+                        current_size = os.path.getsize(file_path)
+                        if current_size > total_file_size:
+                            with open(file_path, 'r+b') as f:
+                                f.truncate(total_file_size)
+                            cached_size = total_file_size
+                            cache.set(cache_key, {
+                                'url': url,
+                                'content_type': cache_info.get('content_type') if isinstance(cache_info, dict) else None,
+                                'size': cached_size,
+                                'total_size': total_file_size
+                            })
+                except Exception:
+                    pass
     
     # 如果缓存已完成，直接从缓存返回
     if is_cache_complete:
@@ -372,84 +480,74 @@ def stream_with_continue_cache(url: str, cache_key: str, headers: Optional[dict]
     
     # 处理客户端 Range 请求
     range_header = request.headers.get('Range')
-    
+
+    cached_content_type = None
+    if cache_info and isinstance(cache_info, dict):
+        cached_content_type = cache_info.get('content_type')
+    if not cached_content_type:
+        if 'audio' in cache_key:
+            cached_content_type = 'audio/mp4'
+        else:
+            cached_content_type = 'video/mp4'
+
     if range_header:
-        # 解析客户端请求的范围
-        import re
-        match = re.search(r'bytes=(\d+)-(\d*)', range_header)
-        if match:
-            start = int(match.group(1))
-            end = int(match.group(2)) if match.group(2) else None
-            
-            # 如果请求的开始位置在已缓存范围内
-            if start < cached_size:
-                # 先获取完整文件大小（如果还没有）
-                if total_file_size is None:
-                    try:
-                        # 使用 HEAD 请求获取文件大小，允许重定向
-                        head_response = session.head(url, headers=default_headers, timeout=30, verify=False, allow_redirects=True)
-                        
-                        if head_response.history:
-                            print(f'HEAD 请求被重定向，最终URL: {head_response.url}')
-                        
-                        if 'Content-Length' in head_response.headers:
-                            total_file_size = int(head_response.headers['Content-Length'])
-                            print(f'获取到完整文件大小: {total_file_size} 字节')
-                            
-                            # 保存到缓存信息
-                            cache.set(cache_key, {
-                                'url': url,
-                                'content_type': 'video/mp4',
-                                'size': cached_size,
-                                'total_size': total_file_size,
-                                'preloaded': True
-                            })
-                        else:
-                            print(f'HEAD 响应中没有 Content-Length，响应头: {dict(head_response.headers)}')
-                    except Exception as e:
-                        print(f'获取文件大小失败: {str(e)}')
-                
-                # 检查缓存是否不完整
-                is_partial = total_file_size is None or cached_size < total_file_size
-                
-                # 如果缓存不完整，启动后台下载
-                if is_partial:
-                    print(f'缓存不完整 ({cached_size}/{total_file_size or "未知"}), 启动后台下载')
-                    
-                    # 启动后台下载任务
+        start, end = _parse_range_header(range_header)
+        if start is not None:
+            if cached_size == 0 and start > 0:
+                return _proxy_range_passthrough(url, default_headers, range_header, fallback_content_type=cached_content_type)
+
+            if cached_size > 0 and start > cached_size:
+                state_lock = _download_state_locks[cache_key]
+                with state_lock:
+                    latest_cache_info = cache.get(cache_key)
+                    should_start_background = True
+                    if latest_cache_info and isinstance(latest_cache_info, dict) and latest_cache_info.get('downloading'):
+                        should_start_background = False
+                    if should_start_background:
+                        cache.set(cache_key, {
+                            'url': url,
+                            'content_type': cached_content_type,
+                            'size': cached_size,
+                            'total_size': total_file_size,
+                            'preloaded': True,
+                            'downloading': True
+                        })
+
                     def background_download():
                         try:
+                            lock = _file_write_locks[file_path]
+                            with lock:
+                                resume_offset = os.path.getsize(file_path) if os.path.exists(file_path) else 0
+
+                            if total_file_size is not None and resume_offset >= total_file_size:
+                                cache.set(cache_key, {
+                                    'url': url,
+                                    'content_type': cached_content_type,
+                                    'size': resume_offset,
+                                    'total_size': total_file_size
+                                })
+                                return
+
                             request_headers = default_headers.copy()
-                            request_headers['Range'] = f'bytes={cached_size}-'
-                            print(f'🔄 后台从断点继续下载: {cached_size}')
-                            
-                            response = session.get(url, headers=request_headers, stream=True, timeout=30, verify=False)
-                            
+                            request_headers['Range'] = f'bytes={resume_offset}-'
+                            print(f'🔄 后台从断点继续下载: {resume_offset}')
+
+                            response = session.get(url, headers=request_headers, stream=True, timeout=30, verify=False, allow_redirects=True)
                             if response.status_code == 206:
-                                content_type = response.headers.get('Content-Type', 'video/mp4')
-                                content_length = response.headers.get('Content-Length')
-                                
-                                # 计算总文件大小
-                                calculated_total = None
-                                if content_length:
-                                    calculated_total = int(content_length) + cached_size
-                                    print(f'📊 从响应头计算完整文件大小: {calculated_total} 字节')
-                                
-                                total_written = cached_size
-                                with open(file_path, 'ab') as f:
-                                    for chunk in response.iter_content(chunk_size=65536):
-                                        if chunk:
-                                            f.write(chunk)
-                                            total_written += len(chunk)
-                                            
-                                            # 每下载10MB打印一次进度
-                                            if total_written % 10485760 < 65536:
-                                                progress = (total_written / calculated_total * 100) if calculated_total else 0
-                                                print(f'📥 后台下载进度: {total_written}/{calculated_total or "未知"} ({progress:.1f}%)')
-                                
-                                print(f'✅ 后台下载完成，总大小: {total_written} 字节')
-                                
-                                # 更新缓存信息，标记为完整
+                                content_type = response.headers.get('Content-Type', cached_content_type)
+                                content_range = response.headers.get('Content-Range')
+                                calculated_total = _extract_total_size_from_content_range(content_range)
+                                if calculated_total is None and response.headers.get('Content-Length'):
+                                    calculated_total = int(response.headers['Content-Length']) + resume_offset
+
+                                total_written = resume_offset
+                                with lock:
+                                    with open(file_path, 'ab') as f:
+                                        for chunk in response.iter_content(chunk_size=65536):
+                                            if chunk:
+                                                f.write(chunk)
+                                                total_written += len(chunk)
+
                                 cache.set(cache_key, {
                                     'url': url,
                                     'content_type': content_type,
@@ -457,13 +555,11 @@ def stream_with_continue_cache(url: str, cache_key: str, headers: Optional[dict]
                                     'total_size': calculated_total or total_written
                                 })
                             elif response.status_code == 416:
-                                print(f'✅ 后台下载：文件已完整 (416 Range Not Satisfiable)')
-                                # 标记为完整
                                 cache.set(cache_key, {
                                     'url': url,
-                                    'content_type': 'video/mp4',
-                                    'size': cached_size,
-                                    'total_size': cached_size
+                                    'content_type': cached_content_type,
+                                    'size': resume_offset,
+                                    'total_size': resume_offset
                                 })
                             else:
                                 print(f'❌ 后台下载失败: HTTP {response.status_code}')
@@ -471,26 +567,59 @@ def stream_with_continue_cache(url: str, cache_key: str, headers: Optional[dict]
                             print(f'❌ 后台下载失败: {str(e)}')
                             import traceback
                             traceback.print_exc()
-                    
-                    # 在后台线程中继续下载
+                        finally:
+                            try:
+                                response.close()
+                            except Exception:
+                                pass
+
                     import threading
                     thread = threading.Thread(target=background_download)
                     thread.daemon = True
                     thread.start()
-                
-                # 从缓存返回
-                print(f'📤 Range 请求 {start}-{end}, 已缓存 {cached_size}, 从缓存返回')
+
+                return _proxy_range_passthrough(url, default_headers, range_header, fallback_content_type=cached_content_type)
+
+            if cached_size > 0 and start < cached_size and end is not None and end < cached_size:
+                if total_file_size is None or total_file_size < cached_size:
+                    total_file_size = _get_total_size_via_head(url, default_headers)
+                    if total_file_size:
+                        cache.set(cache_key, {
+                            'url': url,
+                            'content_type': cached_content_type,
+                            'size': cached_size,
+                            'total_size': total_file_size,
+                            'preloaded': True
+                        })
+                if not total_file_size or total_file_size < cached_size:
+                    return _proxy_range_passthrough(url, default_headers, range_header, fallback_content_type=cached_content_type)
                 return stream_cached_video(cache_key, url, total_size=total_file_size)
     
     # 需要继续下载
     try:
-        # 如果有部分缓存，从断点继续
+        if os.path.exists(file_path):
+            cached_size = os.path.getsize(file_path)
+        else:
+            cached_size = 0
+
         request_headers = default_headers.copy()
-        if cached_size > 0:
+        if range_header:
+            client_start, client_end = _parse_range_header(range_header)
+            if client_start is not None and client_start >= cached_size:
+                upstream_range_start = client_start
+            else:
+                upstream_range_start = cached_size if cached_size > 0 else 0
+            upstream_range_end = client_end
+            if upstream_range_end is not None:
+                request_headers['Range'] = f'bytes={upstream_range_start}-{upstream_range_end}'
+            else:
+                request_headers['Range'] = f'bytes={upstream_range_start}-'
+            print(f'上游 Range 请求: {request_headers["Range"]}')
+        elif cached_size > 0:
             request_headers['Range'] = f'bytes={cached_size}-'
             print(f'从断点继续下载: {cached_size}')
         
-        response = session.get(url, headers=request_headers, stream=True, timeout=30, verify=False)
+        response = session.get(url, headers=request_headers, stream=True, timeout=30, verify=False, allow_redirects=True)
         
         if response.status_code == 416:
             # Range 不满足，可能文件已完整
@@ -511,9 +640,18 @@ def stream_with_continue_cache(url: str, cache_key: str, headers: Optional[dict]
                 return stream_cached_video(cache_key, url)
             return Response(error_msg, status=response.status_code, mimetype='text/plain')
         
-        content_type = response.headers.get('Content-Type', 'video/mp4')
+        content_type = response.headers.get('Content-Type') or cached_content_type or 'video/mp4'
+        if cached_content_type and content_type == 'application/octet-stream':
+            content_type = cached_content_type
         content_length = response.headers.get('Content-Length')
-        total_size = int(content_length) + cached_size if content_length else None
+        content_range = response.headers.get('Content-Range')
+        total_size = _extract_total_size_from_content_range(content_range)
+        if total_size is None and content_length and 'Range' in request_headers:
+            upstream_start, _ = _parse_range_header(request_headers['Range'])
+            if upstream_start is not None:
+                total_size = int(content_length) + upstream_start
+        if total_size is None and content_length and 'Range' not in request_headers:
+            total_size = int(content_length)
         
         print(f'开始流式下载: Content-Length={content_length}, 总大小={total_size}')
         
@@ -523,11 +661,8 @@ def stream_with_continue_cache(url: str, cache_key: str, headers: Optional[dict]
                 
                 # 如果有 Range 请求，只返回请求的范围
                 if range_header:
-                    import re
-                    match = re.search(r'bytes=(\d+)-(\d*)', range_header)
-                    if match:
-                        start = int(match.group(1))
-                        end = int(match.group(2)) if match.group(2) else None
+                    start, end = _parse_range_header(range_header)
+                    if start is not None:
                         
                         # 先返回已缓存的部分（如果在请求范围内）
                         if start < cached_size:
@@ -545,21 +680,46 @@ def stream_with_continue_cache(url: str, cache_key: str, headers: Optional[dict]
                         
                         # 如果需要继续下载
                         if end is None or end >= cached_size:
-                            # 继续下载并追加到文件
+                            to_yield_remaining = None
+                            if end is not None:
+                                already_yielded = max(0, cached_size - start)
+                                to_yield_remaining = max(0, (end - start + 1) - already_yielded)
+
+                            can_append = True
+                            if 'Range' in request_headers:
+                                upstream_start, _ = _parse_range_header(request_headers['Range'])
+                                if upstream_start is None or upstream_start != cached_size:
+                                    can_append = False
+
                             total_written = cached_size
-                            with open(file_path, 'ab') as f:
-                                for chunk in response.iter_content(chunk_size=65536):
-                                    if chunk:
-                                        f.write(chunk)
-                                        total_written += len(chunk)
-                                        yield chunk
+                            lock = _file_write_locks[file_path]
+                            with lock:
+                                with open(file_path, 'ab') as f:
+                                    for chunk in response.iter_content(chunk_size=65536):
+                                        if not chunk:
+                                            continue
+                                        if can_append:
+                                            f.write(chunk)
+                                            total_written += len(chunk)
+                                        if to_yield_remaining is None:
+                                            yield chunk
+                                        else:
+                                            if to_yield_remaining <= 0:
+                                                break
+                                            piece = chunk[:to_yield_remaining]
+                                            if piece:
+                                                yield piece
+                                                to_yield_remaining -= len(piece)
+                                            if to_yield_remaining <= 0:
+                                                break
                             
                             print(f'流式下载完成，总大小: {total_written} 字节')
                             
                             cache.set(cache_key, {
                                 'url': url,
                                 'content_type': content_type,
-                                'size': total_written
+                                'size': total_written,
+                                'total_size': total_size
                             })
                         return
                 
@@ -576,25 +736,33 @@ def stream_with_continue_cache(url: str, cache_key: str, headers: Optional[dict]
                 
                 # 继续下载并追加到文件
                 total_written = cached_size
-                with open(file_path, 'ab') as f:
-                    for chunk in response.iter_content(chunk_size=65536):
-                        if chunk:
-                            f.write(chunk)
-                            total_written += len(chunk)
-                            yield chunk
+                lock = _file_write_locks[file_path]
+                with lock:
+                    with open(file_path, 'ab') as f:
+                        for chunk in response.iter_content(chunk_size=65536):
+                            if chunk:
+                                f.write(chunk)
+                                total_written += len(chunk)
+                                yield chunk
                 
                 print(f'流式下载完成，总大小: {total_written} 字节')
                 
                 cache.set(cache_key, {
                     'url': url,
                     'content_type': content_type,
-                    'size': total_written
+                    'size': total_written,
+                    'total_size': total_size
                 })
                 
             except Exception as e:
                 print(f'流式下载失败: {str(e)}')
                 import traceback
                 traceback.print_exc()
+            finally:
+                try:
+                    response.close()
+                except Exception:
+                    pass
         
         response_headers = {
             'Content-Type': content_type,
@@ -604,20 +772,22 @@ def stream_with_continue_cache(url: str, cache_key: str, headers: Optional[dict]
         
         # 如果有 Range 请求，返回 206 状态码和 Content-Range
         if range_header:
-            import re
-            match = re.search(r'bytes=(\d+)-(\d*)', range_header)
-            if match:
-                start = int(match.group(1))
-                end = int(match.group(2)) if match.group(2) else (total_size - 1 if total_size else None)
-                if end is not None:
-                    response_headers['Content-Range'] = f'bytes {start}-{end}/{total_size if total_size else "*"}'
+            start, end = _parse_range_header(range_header)
+            if start is not None:
+                if end is None and total_size:
+                    end = total_size - 1
+                if end is not None and total_size:
+                    response_headers['Content-Range'] = f'bytes {start}-{end}/{total_size}'
                     response_headers['Content-Length'] = str(end - start + 1)
-                    return Response(
-                        generate(),
-                        status=206,
-                        mimetype=content_type,
-                        headers=response_headers
-                    )
+                    return Response(generate(), status=206, mimetype=content_type, headers=response_headers)
+                if end is not None:
+                    response_headers['Content-Length'] = str(end - start + 1)
+                    return Response(generate(), status=206, mimetype=content_type, headers=response_headers)
+                if response.headers.get('Content-Range'):
+                    response_headers['Content-Range'] = response.headers.get('Content-Range')
+                if response.headers.get('Content-Length'):
+                    response_headers['Content-Length'] = response.headers.get('Content-Length')
+                return Response(generate(), status=206, mimetype=content_type, headers=response_headers)
         
         if total_size:
             response_headers['Content-Length'] = str(total_size)
@@ -635,4 +805,3 @@ def stream_with_continue_cache(url: str, cache_key: str, headers: Optional[dict]
         if os.path.exists(file_path) and cached_size > 0:
             return stream_cached_video(cache_key, url)
         return Response(error_msg, status=500, mimetype='text/plain')
-

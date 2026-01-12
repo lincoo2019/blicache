@@ -601,6 +601,29 @@ def api_youtube_formats():
 
 @app.route('/api/cache/status', methods=['GET'])
 def cache_status():
+    cache_key = request.args.get('cacheKey')
+    if cache_key:
+        cache_info = cache.get(cache_key)
+        expected_size = None
+        if cache_info and isinstance(cache_info, dict):
+            expected_size = cache_info.get('total_size') or cache_info.get('expected_size')
+
+        status = get_cache_status(cache_key, expected_size)
+        total_size = None
+        content_type = None
+        if cache_info and isinstance(cache_info, dict):
+            total_size = cache_info.get('total_size')
+            content_type = cache_info.get('content_type')
+
+        return jsonify({
+            'cacheKey': cache_key,
+            'status': status.get('status'),
+            'cached_size': status.get('cached_size'),
+            'progress': status.get('progress'),
+            'total_size': total_size,
+            'content_type': content_type
+        })
+
     keys = cache.keys()
     stats = cache.get_stats()
     return jsonify({
