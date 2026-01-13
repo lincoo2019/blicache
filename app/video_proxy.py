@@ -858,7 +858,13 @@ def stream_with_continue_cache(url: str, cache_key: str, headers: Optional[dict]
             request_headers['Range'] = f'bytes={cached_size}-'
             print(f'从断点继续下载: {cached_size}')
         
+        print(f'📡 开始请求上游服务器: {url[:80]}...')
+        print(f'📡 请求头: {dict(list(request_headers.items())[:5])}...')
+        
         response = session.get(url, headers=request_headers, stream=True, timeout=30, verify=False, allow_redirects=True)
+        
+        print(f'📡 上游响应状态: {response.status_code}')
+        print(f'📡 上游响应头: Content-Type={response.headers.get("Content-Type")}, Content-Length={response.headers.get("Content-Length")}')
         
         if response.status_code == 416:
             # Range 不满足，可能文件已完整
@@ -891,15 +897,22 @@ def stream_with_continue_cache(url: str, cache_key: str, headers: Optional[dict]
         
         if response.status_code not in [200, 206]:
             error_msg = f'HTTP {response.status_code}'
-            print(f'下载失败: {error_msg}')
+            print(f'❌ 下载失败: {error_msg}')
+            print(f'❌ 响应头: {dict(response.headers)}')
             # 如果有部分缓存，仍然尝试返回
             if os.path.exists(file_path) and cached_size > 0:
+                print(f'🔄 尝试返回部分缓存: {cached_size} 字节')
                 return stream_cached_video(cache_key, url)
             return Response(error_msg, status=response.status_code, mimetype='text/plain')
         
         content_type = response.headers.get('Content-Type') or cached_content_type or 'video/mp4'
         if cached_content_type and content_type == 'application/octet-stream':
             content_type = cached_content_type
+        elif content_type == 'application/octet-stream':
+            if 'video' in cache_key.lower() or '.m4s' in url.lower():
+                content_type = 'video/mp4'
+            elif 'audio' in cache_key.lower() or '.m4s' in url.lower():
+                content_type = 'audio/mp4'
         content_length = response.headers.get('Content-Length')
         content_range = response.headers.get('Content-Range')
         total_size = _extract_total_size_from_content_range(content_range)
@@ -909,6 +922,8 @@ def stream_with_continue_cache(url: str, cache_key: str, headers: Optional[dict]
                 total_size = int(content_length) + upstream_start
         if total_size is None and content_length and 'Range' not in request_headers:
             total_size = int(content_length)
+        
+        print(f'📡 Content-Type 处理: 原始={response.headers.get("Content-Type")}, 缓存={cached_content_type}, 最终={content_type}')
 
         if total_size is not None and os.path.exists(file_path):
             try:
@@ -934,6 +949,9 @@ def stream_with_continue_cache(url: str, cache_key: str, headers: Optional[dict]
         def generate():
             try:
                 nonlocal cached_size
+                total_yielded = 0
+                
+                print(f'📡 开始生成响应数据...')
                 
                 # 如果有 Range 请求，只返回请求的范围
                 if range_header:
@@ -1000,18 +1018,22 @@ def stream_with_continue_cache(url: str, cache_key: str, headers: Optional[dict]
                                     'size': total_written,
                                     'total_size': total_size
                                 })
+                                print(f'✅ 缓存信息已更新: {cache_key}')
                         return
                 
                 # 没有 Range 请求，返回整个文件
+                print(f'📡 无 Range 请求，返回整个文件')
                 # 先返回已缓存的部分
                 if cached_size > 0:
+                    print(f'📡 返回已缓存部分: {cached_size} 字节')
                     with open(file_path, 'rb') as f:
                         while True:
                             chunk = f.read(65536)
                             if not chunk:
                                 break
+                            total_yielded += len(chunk)
                             yield chunk
-                    print(f'已返回缓存部分: {cached_size} 字节')
+                    print(f'✅ 已返回缓存部分: {total_yielded} 字节')
                 
                 # 继续下载并追加到文件
                 total_written = cached_size
@@ -1024,15 +1046,17 @@ def stream_with_continue_cache(url: str, cache_key: str, headers: Optional[dict]
                     current_size = os.path.getsize(file_path) if os.path.exists(file_path) else 0
                     can_append = desired_append_offset is None or desired_append_offset == current_size
                     total_written = current_size
+                    print(f'📡 开始追加下载: can_append={can_append}, current_size={current_size}')
                     with open(file_path, 'ab') as f:
                         for chunk in response.iter_content(chunk_size=65536):
                             if chunk:
                                 if can_append:
                                     f.write(chunk)
                                     total_written += len(chunk)
+                                total_yielded += len(chunk)
                                 yield chunk
                 
-                print(f'流式下载完成，总大小: {total_written} 字节')
+                print(f'流式下载完成，总大小: {total_written} 字节，已返回: {total_yielded} 字节')
                 
                 if can_append:
                     _set_cache_info(cache_key, {
