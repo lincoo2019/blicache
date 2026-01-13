@@ -250,7 +250,9 @@ def _proxy_range_passthrough(url: str, headers: dict, range_header: str, fallbac
     try:
         upstream = session.get(url, headers=request_headers, stream=True, timeout=30, verify=False, allow_redirects=True)
         if upstream.status_code not in [200, 206]:
-            return Response(f'HTTP {upstream.status_code}', status=upstream.status_code, mimetype='text/plain')
+            error_msg = f'HTTP {upstream.status_code}'
+            print(f'代理 Range 请求失败: {error_msg}')
+            return Response(error_msg, status=upstream.status_code, mimetype='text/plain')
 
         content_type = upstream.headers.get('Content-Type', 'application/octet-stream')
         if fallback_content_type and (not content_type or content_type == 'application/octet-stream'):
@@ -270,6 +272,8 @@ def _proxy_range_passthrough(url: str, headers: dict, range_header: str, fallbac
                 for chunk in upstream.iter_content(chunk_size=65536):
                     if chunk:
                         yield chunk
+            except Exception as e:
+                print(f'流式传输数据时出错: {str(e)}')
             finally:
                 try:
                     upstream.close()
@@ -283,7 +287,9 @@ def _proxy_range_passthrough(url: str, headers: dict, range_header: str, fallbac
             headers=response_headers
         )
     except requests.RequestException as e:
-        return Response(f'请求失败: {str(e)}', status=500, mimetype='text/plain')
+        error_msg = f'请求失败: {str(e)}'
+        print(f'代理 Range 请求异常: {error_msg}')
+        return Response(error_msg, status=500, mimetype='text/plain')
 
 def proxy_and_cache_video(url: str, cache_key: str, headers: Optional[dict] = None, preload_size: Optional[int] = None) -> Response:
     """代理视频流并缓存"""
