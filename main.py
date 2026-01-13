@@ -139,6 +139,52 @@ def bilibili_info():
         print(f'代理视频URL: {proxy_video_url[:100] + "..." if proxy_video_url else "null"}')
         print(f'代理音频URL: {proxy_audio_url[:100] + "..." if proxy_audio_url else "null"}')
         
+        # 保存视频元数据到缓存
+        import threading
+        def save_metadata():
+            try:
+                # 为视频缓存保存元数据
+                if video_cache_key:
+                    existing_video_cache = cache.get(video_cache_key)
+                    video_meta = {
+                        'url': video_data.get('videoUrl'),
+                        'title': video_id.get('title'),
+                        'pic': video_id.get('pic'),
+                        'thumbnail': video_id.get('pic'),
+                        'duration': video_id.get('duration'),
+                        'bvid': video_id.get('bvid'),
+                        'aid': video_id.get('aid'),
+                        'cid': video_id.get('cid')
+                    }
+                    if existing_video_cache and isinstance(existing_video_cache, dict):
+                        video_meta.update(existing_video_cache)
+                    cache.set(video_cache_key, video_meta)
+                    print(f'已保存视频元数据: {video_cache_key}')
+                
+                # 为音频缓存保存元数据
+                if audio_cache_key:
+                    existing_audio_cache = cache.get(audio_cache_key)
+                    audio_meta = {
+                        'url': video_data.get('audioUrl'),
+                        'title': video_id.get('title'),
+                        'pic': video_id.get('pic'),
+                        'thumbnail': video_id.get('pic'),
+                        'duration': video_id.get('duration'),
+                        'bvid': video_id.get('bvid'),
+                        'aid': video_id.get('aid'),
+                        'cid': video_id.get('cid')
+                    }
+                    if existing_audio_cache and isinstance(existing_audio_cache, dict):
+                        audio_meta.update(existing_audio_cache)
+                    cache.set(audio_cache_key, audio_meta)
+                    print(f'已保存音频元数据: {audio_cache_key}')
+            except Exception as e:
+                print(f'保存元数据失败: {str(e)}')
+        
+        thread = threading.Thread(target=save_metadata)
+        thread.daemon = True
+        thread.start()
+        
         return jsonify({
             'success': True,
             'type': video_data.get('type'),
@@ -174,6 +220,35 @@ def bilibili_video_proxy():
         print(f'开始代理Bilibili视频流: {effective_cache_key}')
         print(f'使用SESSDATA: {bool(sessdata)}')
         
+        # 如果有 bvid，获取视频信息并保存元数据
+        if bvid:
+            import threading
+            def save_video_metadata():
+                try:
+                    video_id_info = extract_bilibili_video_id(f'https://www.bilibili.com/video/{bvid}', sessdata, retry_count=1)
+                    if video_id_info:
+                        existing_cache = cache.get(effective_cache_key)
+                        video_meta = {
+                            'url': url,
+                            'title': video_id_info.get('title'),
+                            'pic': video_id_info.get('pic'),
+                            'thumbnail': video_id_info.get('pic'),
+                            'duration': video_id_info.get('duration'),
+                            'bvid': video_id_info.get('bvid'),
+                            'aid': video_id_info.get('aid'),
+                            'cid': video_id_info.get('cid')
+                        }
+                        if existing_cache and isinstance(existing_cache, dict):
+                            video_meta.update(existing_cache)
+                        cache.set(effective_cache_key, video_meta)
+                        print(f'已保存视频元数据: {effective_cache_key}')
+                except Exception as e:
+                    print(f'保存视频元数据失败: {str(e)}')
+            
+            thread = threading.Thread(target=save_video_metadata)
+            thread.daemon = True
+            thread.start()
+        
         headers = {
             'Referer': 'https://www.bilibili.com',
             'Origin': 'https://www.bilibili.com',
@@ -204,6 +279,35 @@ def bilibili_audio_proxy():
     try:
         print(f'开始代理Bilibili音频流: {effective_cache_key}')
         print(f'使用SESSDATA: {bool(sessdata)}')
+        
+        # 如果有 bvid，获取视频信息并保存元数据
+        if bvid:
+            import threading
+            def save_audio_metadata():
+                try:
+                    video_id_info = extract_bilibili_video_id(f'https://www.bilibili.com/video/{bvid}', sessdata, retry_count=1)
+                    if video_id_info:
+                        existing_cache = cache.get(effective_cache_key)
+                        audio_meta = {
+                            'url': url,
+                            'title': video_id_info.get('title'),
+                            'pic': video_id_info.get('pic'),
+                            'thumbnail': video_id_info.get('pic'),
+                            'duration': video_id_info.get('duration'),
+                            'bvid': video_id_info.get('bvid'),
+                            'aid': video_id_info.get('aid'),
+                            'cid': video_id_info.get('cid')
+                        }
+                        if existing_cache and isinstance(existing_cache, dict):
+                            audio_meta.update(existing_cache)
+                        cache.set(effective_cache_key, audio_meta)
+                        print(f'已保存音频元数据: {effective_cache_key}')
+                except Exception as e:
+                    print(f'保存音频元数据失败: {str(e)}')
+            
+            thread = threading.Thread(target=save_audio_metadata)
+            thread.daemon = True
+            thread.start()
         
         headers = {
             'Referer': 'https://www.bilibili.com',
@@ -1352,6 +1456,120 @@ def clear_cache():
     cache.clear()
     FileCache.clear()
     return jsonify({'success': True, 'message': '缓存已清空'})
+
+@app.route('/api/bilibili/cache', methods=['POST'])
+def bilibili_cache():
+    data = request.get_json()
+    url = data.get('url')
+    bvid = data.get('bvid')
+    
+    if not url:
+        return jsonify({'success': False, 'error': '缺少URL参数'}), 400
+    
+    print(f'收到Bilibili缓存请求: URL={url}, BV={bvid}')
+    
+    try:
+        sessdata = cache.get('bilibili_sessdata')
+        
+        # 先获取视频ID和基本信息
+        video_id_info = extract_bilibili_video_id(url, sessdata, retry_count=3)
+        if not video_id_info:
+            return jsonify({'success': False, 'error': '无法获取视频ID'}), 400
+        
+        # 获取视频详细信息（标题、缩略图等）
+        video_basic_info = video_id_info
+        
+        # 获取视频流URL
+        video_data = get_bilibili_video_url(url, sessdata, qn=None, retry_count=3, prefer_hevc=False)
+        
+        if not video_data:
+            return jsonify({'success': False, 'error': '无法获取视频信息'}), 400
+        
+        print(f'视频信息: type={video_data.get("type")}, videoUrl={video_data.get("videoUrl") is not None}, audioUrl={video_data.get("audioUrl") is not None}')
+        
+        import threading
+        
+        def cache_video_task():
+            try:
+                bilibili_headers = {
+                    'Referer': 'https://www.bilibili.com',
+                    'Origin': 'https://www.bilibili.com',
+                    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
+                }
+                if sessdata:
+                    bilibili_headers['Cookie'] = f'SESSDATA={sessdata}'
+                
+                # 保存视频元数据到缓存
+                video_cache_key = video_data.get('videoCacheKey')
+                audio_cache_key = video_data.get('audioCacheKey')
+                
+                # 为视频缓存保存元数据
+                if video_cache_key:
+                    existing_video_cache = cache.get(video_cache_key)
+                    video_meta = {
+                        'url': video_data.get('videoUrl'),
+                        'title': video_basic_info.get('title'),
+                        'pic': video_basic_info.get('pic'),
+                        'thumbnail': video_basic_info.get('pic'),
+                        'duration': video_basic_info.get('duration'),
+                        'bvid': video_basic_info.get('bvid'),
+                        'aid': video_basic_info.get('aid'),
+                        'cid': video_basic_info.get('cid')
+                    }
+                    if existing_video_cache and isinstance(existing_video_cache, dict):
+                        video_meta.update(existing_video_cache)
+                    cache.set(video_cache_key, video_meta)
+                    print(f'已保存视频元数据: {video_cache_key}')
+                
+                # 为音频缓存保存元数据
+                if audio_cache_key:
+                    existing_audio_cache = cache.get(audio_cache_key)
+                    audio_meta = {
+                        'url': video_data.get('audioUrl'),
+                        'title': video_basic_info.get('title'),
+                        'pic': video_basic_info.get('pic'),
+                        'thumbnail': video_basic_info.get('pic'),
+                        'duration': video_basic_info.get('duration'),
+                        'bvid': video_basic_info.get('bvid'),
+                        'aid': video_basic_info.get('aid'),
+                        'cid': video_basic_info.get('cid')
+                    }
+                    if existing_audio_cache and isinstance(existing_audio_cache, dict):
+                        audio_meta.update(existing_audio_cache)
+                    cache.set(audio_cache_key, audio_meta)
+                    print(f'已保存音频元数据: {audio_cache_key}')
+                
+                # 开始下载视频
+                if video_data.get('videoUrl'):
+                    video_url = video_data['videoUrl']
+                    print(f'开始缓存视频: {video_url}')
+                    download_to_completion(video_url, video_cache_key, bilibili_headers)
+                    print(f'视频缓存完成: {video_cache_key}')
+                
+                # 开始下载音频
+                if video_data.get('audioUrl'):
+                    audio_url = video_data['audioUrl']
+                    print(f'开始缓存音频: {audio_url}')
+                    download_to_completion(audio_url, audio_cache_key, bilibili_headers)
+                    print(f'音频缓存完成: {audio_cache_key}')
+                
+                print(f'视频缓存完成: {url}')
+            except Exception as e:
+                print(f'缓存任务失败: {str(e)}')
+        
+        thread = threading.Thread(target=cache_video_task)
+        thread.daemon = True
+        thread.start()
+        
+        return jsonify({
+            'success': True,
+            'message': '缓存任务已启动',
+            'videoCacheKey': video_data.get('videoCacheKey'),
+            'audioCacheKey': video_data.get('audioCacheKey')
+        })
+    except Exception as e:
+        print(f'缓存请求失败: {str(e)}')
+        return jsonify({'success': False, 'error': str(e)}), 500
 
 @app.route('/api/health', methods=['GET'])
 def health_check():
