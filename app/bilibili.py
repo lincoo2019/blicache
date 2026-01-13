@@ -88,7 +88,7 @@ def extract_bilibili_video_id(url: str, cookie: Optional[str] = None, retry_coun
     print(f'提取Bilibili视频ID失败，已重试 {retry_count} 次')
     return None
 
-def get_bilibili_video_url(url: str, cookie: Optional[str] = None, qn: Optional[str] = None, retry_count: int = 3, prefer_hevc: bool = True) -> Optional[Dict[str, Any]]:
+def get_bilibili_video_url(url: str, cookie: Optional[str] = None, qn: Optional[str] = None, retry_count: int = 3, prefer_hevc: bool = False) -> Optional[Dict[str, Any]]:
     print(f'开始获取Bilibili视频URL: URL={url}, qn={qn or "default"}, hasCookie={bool(cookie)}')
     
     for attempt in range(retry_count):
@@ -265,7 +265,7 @@ def get_bilibili_video_url(url: str, cookie: Optional[str] = None, qn: Optional[
     print(f'获取Bilibili视频URL失败，已重试 {retry_count} 次')
     return None
 
-def get_best_bilibili_streams(video_streams: list, audio_streams: list, allow_av1: bool = False, prefer_hevc: bool = True) -> dict:
+def get_best_bilibili_streams(video_streams: list, audio_streams: list, allow_av1: bool = False, prefer_hevc: bool = False) -> dict:
     best_video = None
     best_audio = None
 

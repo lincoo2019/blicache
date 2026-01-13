@@ -1055,7 +1055,7 @@ def api_bilibili_stream():
             return jsonify({'error': '无法提取Bilibili视频ID'}), 400
         
         # 获取视频流信息
-        video_data = get_bilibili_video_url(url, sessdata, qn, retry_count=3, prefer_hevc=True)
+        video_data = get_bilibili_video_url(url, sessdata, qn, retry_count=3, prefer_hevc=False)
         if not video_data:
             print(f'无法获取Bilibili视频信息: {url}')
             return jsonify({'error': '无法获取Bilibili视频信息'}), 400
